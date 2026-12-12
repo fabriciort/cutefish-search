@@ -1,0 +1,21 @@
+Package: cutefish-spotlight
+Version: 2.0.0
+Section: utils
+Priority: optional
+Architecture: all
+Maintainer: Cutefish Spotlight Contributors <spotlight@cutefish.local>
+Depends: python3 (>= 3.11), python3-pyqt6, xdg-utils
+Recommends: python3-pyqt6.qtsvg, wl-clipboard, plocate, libnotify-bin, xclip
+Suggests: dict
+Homepage: https://cutefish.org
+Description: macOS-inspired Spotlight universal search with native Cutefish Liquid Glass
+ Native Linux adaptation of macOS 26 Spotlight designed for Debian 13 (Trixie)
+ and CutefishOS 1.0 (Wayland/X11). Includes:
+  - Native Cutefish 1.0 Liquid Glass & compositor blur via cutefish_surface_blur_v1
+    and overlay stacking/skip-taskbar via cutefish_window_hints_v1
+  - Background SQLite FTS5 + Linux inotify indexing daemon (cutefish-spotlightd)
+  - Fast floating PyQt6 overlay with 5 browse modes (All, Apps, Files, Actions,
+    Clipboard) and Quick Look preview pane
+  - Discovery of FreeDesktop .desktop apps, Flatpak, Snap, and Reef macOS apps
+  - Built-in calculator, unit converter, dictionary lookup, and system actions
+  - Instant Unix socket toggle (`cutefish-spotlight --toggle`) and spotlight:// URI

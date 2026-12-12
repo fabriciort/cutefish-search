@@ -1,0 +1,30 @@
+#!/bin/sh
+set -e
+
+if [ "$1" = "configure" ]; then
+    if command -v update-desktop-database >/dev/null 2>&1; then
+        update-desktop-database -q /usr/share/applications || true
+    fi
+    if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+        gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor || true
+    fi
+    if command -v systemctl >/dev/null 2>&1; then
+        systemctl --global enable cutefish-spotlightd.service >/dev/null 2>&1 || true
+    fi
+    if [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != "root" ]; then
+        pkill -u "$SUDO_USER" -f "cutefish_spotlight.ui --background" >/dev/null 2>&1 || true
+        USER_UID=$(id -u "$SUDO_USER" 2>/dev/null || true)
+        if [ -n "$USER_UID" ] && [ -d "/run/user/$USER_UID" ] && command -v systemctl >/dev/null 2>&1; then
+            su - "$SUDO_USER" -c "XDG_RUNTIME_DIR=/run/user/$USER_UID systemctl --user daemon-reload && XDG_RUNTIME_DIR=/run/user/$USER_UID systemctl --user restart cutefish-spotlightd.service" >/dev/null 2>&1 || true
+        fi
+    fi
+    echo ""
+    echo "Cutefish Spotlight instalado com sucesso!"
+    echo "  • Para abrir/alternar instantaneamente: cutefish-spotlight --toggle"
+    echo "  • No CutefishOS 1.0, associe o atalho Super+Space (ou Alt+Space) ao comando:"
+    echo "      cutefish-spotlight --toggle"
+    echo "  • Para checar o índice: cutefish-spotlight --status"
+    echo ""
+fi
+
+exit 0

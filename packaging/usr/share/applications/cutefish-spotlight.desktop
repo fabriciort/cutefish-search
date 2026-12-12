@@ -1,0 +1,16 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Spotlight
+Name[pt_BR]=Spotlight
+GenericName=Universal Search
+GenericName[pt_BR]=Busca Universal
+Comment=Search apps, files, calculations, actions, and clipboard on CutefishOS / Debian 13
+Comment[pt_BR]=Busque apps, arquivos, cálculos, ações e clipboard no CutefishOS / Debian 13
+Exec=/usr/bin/cutefish-spotlight --toggle %u
+Icon=cutefish-spotlight
+Terminal=false
+Categories=System;Utility;
+Keywords=search;spotlight;launcher;files;apps;calculator;clipboard;buscar;
+MimeType=x-scheme-handler/spotlight;
+StartupNotify=false

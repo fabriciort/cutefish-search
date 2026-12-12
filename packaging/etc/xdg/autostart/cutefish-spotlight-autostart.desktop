@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Cutefish Spotlight Background UI
+Comment=Pre-warms the Cutefish Spotlight overlay for instant toggling
+Exec=/usr/bin/cutefish-spotlight --background
+Icon=cutefish-spotlight
+Terminal=false
+NoDisplay=true
+X-GNOME-Autostart-enabled=true

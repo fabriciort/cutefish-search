@@ -1,0 +1,15 @@
+[Unit]
+Description=Cutefish Spotlight File Indexing and Clipboard Daemon
+Documentation=https://github.com/morluto/rea
+After=default.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/cutefish-spotlightd
+Restart=on-failure
+RestartSec=3
+Nice=10
+IOSchedulingClass=idle
+
+[Install]
+WantedBy=default.target
