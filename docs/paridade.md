@@ -16,6 +16,23 @@ nas duas máquinas. Registre escala, resolução e convenção de teclado (Comma
 | Atribuir `em` à ação Enviar e-mail com `Ctrl+K`; buscar `em ana@example.org` | Coleta assunto e mensagem; prepara `mailto:`. | Depende do cliente padrão; sem envio automático, contatos ou sugestões de atalhos. |
 | `Esc`, clique fora, repetir atalho durante várias buscas | Fecha e reabre sem reiniciar o processo. | Na convenção Command, o Meta lógico pode corresponder ao Alt físico. |
 
+## Por que o Spotlight.app da Apple não roda pelo Reef
+
+O `reef --list-missing=json` do próprio `cutefish-reef` sobre o bundle 181.4.6, executado em um
+Debian 13 amd64:
+
+| Medida | Valor |
+|---|---|
+| Bibliotecas ausentes | 34 (29 só no executável principal) |
+| Símbolos fortes não resolvidos | 805 (706 só no executável principal) |
+| Símbolos de `SpotlightUIShared` | 299 |
+| Outros frameworks privados ausentes | `Spotlight`, `SpotlightServices`, `SpotlightUIServices`, `SearchFoundation`, `SearchUI`, `CoreParsec`, `BiomeStreams`, `BiomeLibrary`, `WorkflowUICore`, `WorkflowUIServices`, `ToolKit`, `IconServices`, `SiriFoundation` |
+
+Pelos nomes das bibliotecas, boa parte desses símbolos é a própria interface e o motor de
+consulta. Ao iniciar o bundle pelo Reef, com e sem `--stub-missing`, o processo fica parado em
+`epoll_wait` por 5 segundos, sem escrever nada no log. A captura de tela não estava disponível
+nesse ambiente de teste, então não está confirmado se alguma janela chega a aparecer.
+
 ## Movimento e classificação na versão 3.4.0
 
 No vídeo de busca da Apple (1920 × 1080, 60 fps), a mudança para Aplicativos

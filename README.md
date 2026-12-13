@@ -1,151 +1,294 @@
-# Cutefish Spotlight (`cutefish-spotlight`)
+# Cutefish Spotlight
 
-Busca flutuante para **Debian 13 (Trixie)** e **CutefishOS 1.0 (Wayland)**, com o visual e o
-comportamento do Spotlight do macOS 26. A janela é um executável nativo em **C++20 sobre o
-`cutefish-toolkit` (Skia)**. Não usa PyQt nem Qt.
+Busca flutuante para **CutefishOS 1.0** e **Debian 13 (Trixie)** no Wayland, inspirada no
+Spotlight do macOS 26. É um aplicativo nativo em **C++20** sobre o `cutefish-toolkit` (Skia),
+sem Qt, PyQt ou Python em tempo de execução.
 
-## Por que o `Spotlight.app` não roda pelo Reef
+![Busca com filtros contextuais](docs/filtros-3.4.0.png)
 
-O `reef --list-missing=json` do próprio `cutefish-reef` sobre o bundle 181.4.6, executado em um
-Debian 13 amd64:
+## Sumário
 
-| Medida | Valor |
-|---|---|
-| Bibliotecas ausentes | 34 (29 só no executável principal) |
-| Símbolos fortes não resolvidos | 805 (706 só no executável principal) |
-| Símbolos de `SpotlightUIShared` | 299 |
-| Outros frameworks privados ausentes | `Spotlight`, `SpotlightServices`, `SpotlightUIServices`, `SearchFoundation`, `SearchUI`, `CoreParsec`, `BiomeStreams`, `BiomeLibrary`, `WorkflowUICore`, `WorkflowUIServices`, `ToolKit`, `IconServices`, `SiriFoundation` |
+- [Destaques](#destaques)
+- [Instalação](#instalação)
+- [Como usar](#como-usar)
+- [Comandos](#comandos)
+- [Configuração](#configuração)
+- [Como funciona](#como-funciona)
+- [Compilar, testar e empacotar](#compilar-testar-e-empacotar)
+- [Desempenho e tamanho](#desempenho-e-tamanho)
+- [Limitações](#limitações)
+- [Documentação](#documentação)
 
-Pelos nomes das bibliotecas, boa parte desses símbolos é a própria interface e o motor de
-consulta. Ao iniciar o bundle pelo Reef, com e sem `--stub-missing`, o processo fica parado em
-`epoll_wait` por 5 segundos, sem escrever nada no log. A captura de tela não estava disponível
-nesse ambiente de teste, então não está confirmado se alguma janela chega a aparecer.
+## Destaques
 
-## O que cada parte faz
+- **Abertura instantânea** com pílula compacta que se expande em grade.
+- **Aplicativos** XDG, Flatpak, Snap e pacotes `.app` do Reef.
+- **Arquivos** com índice SQLite FTS5, busca por nome e conteúdo, e atualização por `inotify`.
+- **Ações do sistema** (reindexar, limpar histórico local, bloquear, desligar) e **histórico de
+  área de transferência** do compositor.
+- **Calculadora, conversões de unidades, dicionário e pesquisa na web** na mesma busca.
+- **Filtros contextuais**, prévia de arquivos e **teclas rápidas** para ações.
+- **Aprendizado local** de uso e recência; o índice não sai da máquina. Dicionário online e
+  pesquisa web só são usados quando você pede.
+- Núcleo próprio em C++, com índice, IPC e daemon independentes do overlay.
 
-| Papel no macOS | Neste pacote |
-|---|---|
-| Janela, campos e lista (AppKit, SwiftUI, SearchUI) | `src/overlay.cpp` → `/usr/lib/cutefish-spotlight/overlay` |
-| `mds` / `mdworker` | `cutefish-spotlightd` (`systemd --user`): índice SQLite FTS5, `inotify`, `plocate` |
-| LaunchServices | Aplicativos `.desktop` (XDG, Flatpak, Snap) e pacotes `.app` do Reef |
-| Atalho global (Carbon) | Serviço `org.cutefish.Shortcuts1` do `cutefish-compositor` |
-| Histórico de clipboard | Histórico do próprio `cutefish-compositor`, lido no lugar |
+## Instalação
 
-- **Efeito de vidro**: `cutefish_surface_blur_v1` (`set`, `set_shape`, `set_glass`,
-  `set_glass_material`, `set_glass_tint`) com o formato da pílula e dos quatro botões.
-- **Janela flutuante**: `cutefish_window_hints_v1` (`set_skip_taskbar`, `set_level`,
-  `set_resize_anchor`, `set_body_shape`).
-- **Abertura**: só a pílula, no alto da tela. Mova o ponteiro sobre ela para revelar os botões.
-  Arraste pela lupa ou pelo campo vazio. A posição é lembrada entre aberturas na sessão.
-  `Esc`, clique fora ou o mesmo atalho fecham a janela.
-- **Modos**: os quatro botões se separam da extremidade direita sem aumentar a largura.
-  Passe sobre eles para ver o nome e o atalho (`Ctrl+1`…`Ctrl+4`): Aplicativos, Arquivos,
-  Ações e Área de transferência. `Ctrl+0`, clique no ícone do modo ou `Backspace` no
-  campo vazio volta à busca geral.
-- **Aplicativos**: grade de cinco colunas. Navegue com as setas, `Page Up`/`Page Down`
-  ou a roda do mouse. `Enter` abre o aplicativo selecionado. Digitar filtra em lista.
-  Com a busca vazia, `Ctrl+L` ou o botão no canto direito alterna entre grade e lista.
-  A grade organiza aplicativos por categoria XDG. Use **Mostrar Tudo** ou `Ctrl+↓`
-  para expandir uma seção com mais de cinco itens; `Esc` volta à grade.
-- **Sugestões locais**: a classificação considera frequência, recência e o período de
-  uso (blocos de seis horas). O processo também considera os três últimos tipos de
-  arquivo abertos pelo Spotlight e a escolha anterior na mesma consulta. Esses dois
-  sinais ficam apenas em memória. Atalhos de ações e conteúdo copiado não são aprendidos.
-- **Completar inline**: `Tab` ou `→` aceita a sugestão em cinza claro.
-- **Resultados em uma coluna**: ↑/↓ ou roda do mouse, `Enter` abre, `Ctrl+Enter` mostra o arquivo
-  na pasta, ações destrutivas pedem um segundo `Enter`.
-- **Calculadora e conversor**: `Enter` copia o resultado.
-- **Filtros**: digite `/` e escolha um tipo com `Enter`, ou use `kind:pdf contrato`,
-  `tipo:imagens viagem`, `kind:folders`, `kind:audio`, `kind:movies`, `kind:text`,
-  `kind:apps` e `nome:relatório`. Na busca geral, os filtros abaixo do campo seguem
-  os resultados: PDF, Imagens, Ajustes, Pastas e outras fontes. Escolha **Tudo** ou
-  `Esc` para desfazer o filtro sem apagar a consulta. Os tipos de arquivo usam o índice local.
-- **Prévia**: `Ctrl+Y` no primeiro resultado ou `Espaço` depois de navegar com as
-  setas. Use ↑/↓ para mudar de item e `Esc` para voltar. Imagens compatíveis,
-  trechos de texto e dados do arquivo aparecem sem abrir o aplicativo externo.
-  Segure `Ctrl` ou `Super` para ver o caminho na lista. `Ctrl+R` abre a pasta;
-  `Ctrl+C` copia o resultado quando não há texto selecionado.
-- **Consultas recentes**: ↑ no campo vazio recupera a última consulta; ↑/↓ percorrem
-  até 20 consultas em memória no processo residente, exceto no modo Histórico.
-- **Teclas rápidas**: selecione uma ação e pressione `Ctrl+K`. Digite de uma a oito
-  letras e confirme com `Enter`. Salve em branco para remover. Por exemplo, atribua
-  `em` a **Enviar e-mail** e procure `em ana@example.org`. Preencha assunto e
-  mensagem com `Tab` ou `Enter`. O cliente padrão abre um rascunho para revisão.
-
-[Comparação com o Spotlight do macOS 26 e roteiro de validação](docs/paridade.md)
-[Migração de Python para C++20: decisões e provas de equivalência](docs/migracao-cpp.md)
-
-## Instalar
+Requisitos: CutefishOS 1.0 ou Debian 13 em Wayland, com `cutefish-compositor`,
+`cutefish-core` e `cutefish-toolkit` instalados.
 
 ```bash
 sudo apt install ./cutefish-spotlight_3.4.0_amd64.deb
 ```
 
-O atalho **Super+Space** (ou **Alt+Space**, se o primeiro já estiver em uso) é registrado quando a
-sessão começa. Para usar já na sessão atual, encerre a versão anterior, se ainda estiver aberta, e rode:
+Se você compilou o projeto, o pacote está em `dist/cutefish-spotlight_3.4.0_amd64.deb`.
+
+O atalho **Super+Space** é registrado ao iniciar a sessão; se já estiver em uso, o aplicativo
+tenta **Alt+Space**. Para ativar sem encerrar a sessão:
 
 ```bash
 cutefish-spotlight --bind
 cutefish-spotlight --toggle
 ```
 
-Se preferir configurar o atalho manualmente, use `/usr/bin/cutefish-spotlight --toggle`.
-No modo **Command** do Cutefish, o compositor troca Alt esquerdo e Super esquerdo em
-teclados de PC. Nesse caso, o `Meta+Space` registrado corresponde a **Alt esquerdo+Espaço**.
-Para usar a tecla física Super, edite o atalho Spotlight nas configurações do teclado
-e pressione a combinação desejada.
-O comando inicia o processo residente se necessário e libera o terminal. `--background`
-é para o autostart. O log da inicialização pelo atalho fica em `$XDG_RUNTIME_DIR/cutefish-spotlight-ui.log`.
+> No modo **Command** do Cutefish, o Meta lógico pode corresponder ao Alt físico. Se quiser a
+> tecla Super física, ajuste o atalho do Spotlight nas configurações de teclado.
 
-### Comandos
+Na primeira abertura o processo residente é iniciado automaticamente e o terminal é liberado.
+Se algo falhar, o log fica em `$XDG_RUNTIME_DIR/cutefish-spotlight-ui.log`.
 
-```bash
-cutefish-spotlight --toggle      # abre ou fecha
-cutefish-spotlight --close       # fecha sem reabrir
-cutefish-spotlight --reset-position  # reabre no alto da tela principal
-cutefish-spotlight --bind        # registra o atalho no compositor
-cutefish-spotlight --unbind      # remove o atalho
-cutefish-spotlight --status      # estado do índice
-cutefish-spotlight --reindex     # reindexa agora
+## Como usar
+
+### Abrir, fechar e mover
+
+- `Super+Space` abre ou fecha; `Esc`, clique fora ou o mesmo atalho também fecham.
+- A pílula fica no alto da tela. Passe o ponteiro para revelar os botões de modo.
+- Arraste pela lupa ou pelo campo vazio para mover. A posição é lembrada durante a sessão.
+- `cutefish-spotlight --reset-position` volta ao alto da tela principal.
+
+### Modos
+
+| Atalho | Modo |
+|---|---|
+| `Ctrl+1` | Aplicativos |
+| `Ctrl+2` | Arquivos |
+| `Ctrl+3` | Ações |
+| `Ctrl+4` | Área de transferência |
+| `Ctrl+0` | Busca geral (Tudo) |
+
+No modo Aplicativos, a grade tem cinco colunas e organiza por categoria XDG. Use as setas,
+`Page Up`/`Page Down` ou a roda do mouse. `Ctrl+L` alterna grade/lista, e `Ctrl+↓` expande uma
+seção com mais de cinco itens.
+
+### Buscar e abrir
+
+- Digite para buscar; `↑`/`↓` navegam, `Enter` abre o item selecionado.
+- `Ctrl+Enter` abre a pasta que contém o arquivo.
+- `Tab` ou `→` aceita a sugestão em cinza claro.
+- Ações destrutivas (desligar, reiniciar, esvaziar lixeira, limpar histórico local) pedem um
+  segundo `Enter`.
+- Segure `Ctrl` ou `Super` para ver o caminho completo de um arquivo na lista.
+
+### Filtros
+
+- Digite `/` e escolha um tipo com `Enter`.
+- Ou use `kind:pdf contrato`, `tipo:imagens viagem`, `kind:folders`, `kind:audio`,
+  `kind:movies`, `kind:text`, `kind:apps` e `nome:relatório`.
+- Na busca geral, os filtros abaixo do campo acompanham os resultados (PDF, Imagens, Ajustes,
+  Pastas e outras fontes). Escolha **Tudo** ou `Esc` para removê-los sem apagar a consulta.
+
+### Prévia
+
+- `Ctrl+Y` no primeiro resultado ou `Espaço` depois de navegar com as setas.
+- `↑`/`↓` trocam o item da prévia; `Esc` volta à lista.
+- Imagens compatíveis, trechos de texto e metadados aparecem sem abrir outro aplicativo.
+- `Ctrl+R` abre a pasta do arquivo; `Ctrl+C` copia o resultado quando não há texto selecionado.
+
+### Calculadora, conversões e dicionário
+
+- `12 * 12`, `(250 * 2) + sqrt(144)`, `15% de 200`.
+- `100 km to miles`, `30 c em f`, `2 gb para mb`.
+- `define palavra`, `definir palavra` ou `significado palavra`.
+- `Enter` copia o resultado da calculadora ou da conversão.
+
+### Área de transferência
+
+O modo Histórico lê o clipboard do próprio Cutefish, sem criar uma cópia paralela. `Enter`
+copia o item selecionado. Em sessões sem esse histórico, o modo fica vazio.
+
+### Consultas recentes e teclas rápidas
+
+- Com o campo vazio, `↑` recupera a última consulta; `↑`/`↓` percorrem até 20 consultas da
+  sessão (exceto no modo Histórico).
+- Selecione uma ação e pressione `Ctrl+K` para criar uma tecla rápida de uma a oito letras.
+  Confirme com `Enter`; salve em branco para remover.
+- Exemplo: atribua `em` a **Enviar e-mail** e busque `em ana@example.org`. Preencha assunto e
+  mensagem com `Tab` ou `Enter`; o cliente padrão abre um rascunho para revisão.
+
+## Comandos
+
+| Comando | O que faz |
+|---|---|
+| `cutefish-spotlight --toggle` | Abre ou fecha a janela (inicia o residente se preciso) |
+| `cutefish-spotlight --close` | Fecha sem reabrir |
+| `cutefish-spotlight --reset-position` | Volta a pílula ao alto da tela principal |
+| `cutefish-spotlight --bind` | Registra o atalho global no compositor |
+| `cutefish-spotlight --unbind` | Remove o atalho global |
+| `cutefish-spotlight --status` | Mostra o estado do índice |
+| `cutefish-spotlight --reindex` | Reindexa os arquivos agora |
+| `cutefish-spotlight --background` | Mantém o processo residente (autostart/systemd) |
+| `cutefish-spotlight 'spotlight://search?q=nota&mode=files'` | Abre já com a busca e o modo |
+
+`cutefish-spotlightd --once` executa uma indexação completa e encerra; sem `--once`, o daemon
+fica em segundo plano pelo serviço de usuário `cutefish-spotlightd.service`.
+
+## Configuração
+
+| Caminho | Conteúdo |
+|---|---|
+| `~/.config/cutefish-spotlight/config.json` | Preferências e pastas indexadas |
+| `~/.config/cutefish-spotlight/actions.json` | Ações personalizadas |
+| `~/.local/share/cutefish-spotlight/index.db` | Índice de arquivos (SQLite FTS5) |
+| `~/.local/share/cutefish-spotlight/state.db` | Uso, recência e teclas rápidas |
+| `~/.local/share/cutefish-spotlight/clipboard.db` | Histórico próprio de clipboard |
+| `$XDG_RUNTIME_DIR/cutefish-spotlight-ui.sock` | Comunicação com o processo residente |
+
+O `config.json` é opcional: sem ele, os padrões abaixo são usados. A ação
+**Preferências do Spotlight** cria o arquivo com todos os campos. As principais chaves:
+
+| Chave | Padrão | Para que serve |
+|---|---|---|
+| `indexed_dirs` | `["/home/<usuário>"]` | Pastas indexadas (caminhos absolutos) |
+| `excluded_dirs` | `.git`, `node_modules`, … | Nomes ou trechos de pastas ignoradas |
+| `excluded_paths` | `[]` | Caminhos (e subpastas) ignorados; aceita `~` |
+| `excluded_extensions` | `.o`, `.log`, … | Extensões ignoradas |
+| `index_hidden_files` | `false` | Inclui arquivos e pastas ocultos |
+| `index_file_contents` | `true` | Indexa o conteúdo de arquivos de texto |
+| `max_content_file_kb` | `256` | Tamanho máximo lido por arquivo |
+| `max_indexed_files` | `120000` | Teto de entradas no índice |
+| `enable_plocate_fallback` | `true` | Usa `plocate` quando disponível |
+| `enable_clipboard_history` | `true` | Ativa o modo Histórico |
+| `max_clipboard_items` | `200` | Itens mantidos no histórico próprio |
+| `enable_web_search` | `true` | Oferece pesquisa na web |
+| `web_search_url` | DuckDuckGo | URL com `{query}` no lugar do termo |
+| `enable_dictionary_online` | `true` | Consulta o dicionário online |
+| `enable_reef_apps` | `true` | Descobre pacotes `.app` do Reef |
+| `max_results_per_category` | `6` | Limite de resultados por categoria |
+
+Listas substituem o padrão inteiro: inclua os itens que quiser manter. Depois de alterar o
+índice, rode `cutefish-spotlight --reindex`. Para recarregar as demais preferências, reinicie o
+processo residente (encerrando a sessão ou com
+`pkill -f "cutefish-spotlight --background"` e depois `cutefish-spotlight --toggle`).
+
+Ações personalizadas ficam em `actions.json`; o `command` é executado pelo shell:
+
+```json
+[
+  {
+    "name": "Abrir projeto",
+    "description": "Abre a pasta do projeto no editor",
+    "command": "code /home/usuario/Projetos/meu-app",
+    "keywords": ["projeto", "editor"],
+    "icon": "utilities-terminal"
+  }
+]
 ```
 
-### Compilar o executável
+Elas aparecem na busca em até 30 segundos, sem reiniciar o residente.
 
-No Debian 13, com `cutefish-toolkit`, `cmake`, `pkg-config`, `libsqlite3-dev` e
-`liblzma-dev` instalados:
+## Como funciona
+
+```text
+atalho / CLI ──IPC (AF_UNIX, JSON)──> cutefish-spotlight (residente)
+                                             │
+                                             ├── overlay (janela Wayland)
+                                             ├── índice SQLite FTS5
+                                             └── cutefish-spotlightd (inotify + reindexação)
+```
+
+| Componente | Responsabilidade |
+|---|---|
+| `cutefish-spotlight` | CLI e processo residente: busca, ranking, ativação e IPC |
+| `overlay` | Desenha a pílula, a grade e a prévia; não contém lógica de busca |
+| `cutefish-spotlightd` | Índice, `inotify` e plocate; serviço `systemd --user` |
+| Compositor | Atalho global (`org.cutefish.Shortcuts1`) e histórico de clipboard |
+| SQLite | Índice FTS5, estado de uso e histórico próprio de clipboard |
+
+O overlay e o residente conversam por linhas JSON. O daemon atualiza o índice de forma
+incremental e faz uma reindexação completa a cada 30 minutos para cobrir eventos perdidos.
+
+## Compilar, testar e empacotar
+
+Com o repositório do Cutefish habilitado, instale as dependências de compilação:
 
 ```bash
-cmake -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build
+sudo apt install cutefish-toolkit cmake g++ pkg-config libsqlite3-dev liblzma-dev
+```
+
+```bash
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j"$(nproc)"
+ctest --test-dir build --output-on-failure
 ./build/build_deb
 ```
 
-O empacotador é `tools/build_deb.cpp`, compilado junto com o projeto: grava
-`dist/cutefish-spotlight_3.4.0_amd64.deb` a partir de `build/overlay`,
-`build/cutefish-spotlight` e `build/cutefish-spotlightd`, sem depender de Python.
+| Saída | O que é |
+|---|---|
+| `build/overlay` | Janela Wayland do toolkit |
+| `build/cutefish-spotlight` | CLI e processo residente |
+| `build/cutefish-spotlightd` | Daemon de indexação |
+| `build/test_spotlight` | Testes de cálculo, configuração, índice, motor, filtros, atalhos e IPC |
+| `build/test_native` | Testes de clipboard, `inotify` e protocolo do overlay |
+| `dist/cutefish-spotlight_3.4.0_amd64.deb` | Pacote pronto para instalar |
 
-### Testes
+O build e os testes não usam Python. As suítes são `test_spotlight` (89 verificações) e
+`test_native` (127 verificações); a segunda abre o overlay real em `--headless` e pode ser
+apontada com `SPOTLIGHT_OVERLAY`. O empacotador é `tools/build_deb.cpp`, compilado junto com o
+projeto.
 
-```bash
-ctest --test-dir build --output-on-failure
-```
+## Desempenho e tamanho
 
-São duas suítes em C++, a mesma cobertura antes escrita em `unittest`:
-`test_spotlight` (cálculo, configuração, índice, motor, filtros, atalhos, IPC) e
-`test_native` (quadros MIME do clipboard, `inotify` e o protocolo do overlay).
-Os testes de `inotify` e do overlay só rodam no Linux; o segundo usa o
-`build/overlay` gerado pelo CMake e pode ser apontado com `SPOTLIGHT_OVERLAY`.
+Medições na mesma máquina, com o mesmo SQLite, 2.100 entradas no índice, 37 aplicativos e
+1.000 consultas mistas (melhor de três execuções):
+
+| Carga | Python 3.13 | C++20 (`-O3`) | Ganho |
+|---|---:|---:|---:|
+| Startup da CLI | 193 ms | 3,5 ms | **55×** |
+| Inicialização fria do motor | 54 ms | 13 ms | **4,1×** |
+| Calculadora (20 mil expressões) | 0,31 s | 0,06 s | **4,8×** |
+| Busca no índice (1.000 consultas) | 2,86 s | 2,79 s | **1,02×** |
+| Busca completa do motor (1.000) | 4,03 s | 3,50 s | **1,2×** |
+| Memória de pico na busca | 101 MB | 12 MB | **8,7× menos** |
+
+O ganho grande está no que roda em CPU: inicialização, cálculo, pontuação e uso de memória. A
+busca em si muda pouco porque o gargalo já era o SQLite/FTS5, que é código nativo nas duas
+versões. O pacote `.deb` cresceu de ~75 KiB para ~445 KiB porque trocou 119 KB de Python por
+dois binários compilados — mas deixou de depender do interpretador Python.
+
+Detalhes, metodologia e a comparação completa em [docs/desempenho.md](docs/desempenho.md).
 
 ## Limitações
 
-- O Wayland informa o movimento do cursor sobre a janela, não sobre todo o desktop.
-  A posição volta ao padrão quando o processo residente reinicia.
-- Na fatia x86_64 do Spotlight 181.4.6, `heightCollapsed` (0x100093360) seleciona
-  56 ou 52 pontos conforme `isSpotlightPlusEnabled`. `mouseDragged:` (0x1000132c6)
-  chama `saveWindowPosition`, e `setLastWindowPosition:` (0x100015c46) grava
-  `lastWindowPosition` em `NSUserDefaults`. A implementação Linux usa a restauração
-  de janelas do compositor. As curvas de animação foram ajustadas por aproximação.
+- Pacote `amd64`; requer o `cutefish-toolkit` 1.0 e sessão Wayland.
+- Só arquivos de texto até 256 kB têm o conteúdo indexado; PDFs e binários entram pelo nome.
+- A prévia é interna: não há plugins de Quick Look nem renderização de PDF.
+- O modo Histórico depende do histórico do compositor Cutefish.
+- A posição da janela volta ao padrão quando o processo residente reinicia.
+- O ponteiro só revela os botões sobre a superfície Wayland da janela.
+- Pesquisa na web abre o navegador padrão; o dicionário online precisa de rede.
+- Sem contatos, calendário, e-mail interno ou busca em nuvem.
 
-- O pacote é `amd64` e depende das bibliotecas do `cutefish-toolkit` 1.0.
-- O histórico da área de transferência é o do Cutefish. Em sessões sem esse histórico, o modo
-  Área de transferência fica vazio.
-- A indexação de conteúdo lê apenas arquivos de texto de até 256 kB.
+## Documentação
+
+- [Paridade com o Spotlight do macOS 26](docs/paridade.md) — comportamento esperado, origem do
+  projeto e roteiro de validação.
+- [Migração de Python para C++20](docs/migracao-cpp.md) — decisões, desvios e provas de
+  equivalência.
+- [Desempenho e tamanho](docs/desempenho.md) — metodologia e resultados completos.
+
+## Origem
+
+O `Spotlight.app` da Apple não funciona no Linux: o binário depende de dezenas de frameworks
+privados e centenas de símbolos que não existem no Cutefish. Em vez de emular o bundle, este
+projeto reimplementa a experiência com ferramentas nativas. O inventário e os detalhes estão em
+[docs/paridade.md](docs/paridade.md#por-que-o-spotlightapp-da-apple-não-roda-pelo-reef).
