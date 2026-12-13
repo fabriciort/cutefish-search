@@ -41,7 +41,8 @@ prioridade acima dos filtros. Uma nova instalação ainda não tem sinais de uso
 
 ## Validação da versão 3.4.0
 
-16 testes passaram no Debian 13 amd64. O teste de quadros verifica que o painel
+Duas suítes em C++ passam no Debian 13 amd64: `test_spotlight` (89 verificações)
+e `test_native` (127 verificações). O teste de quadros verifica que o painel
 já se expande durante a fusão. Com três seções, as alturas observadas no toolkit
 foram 56, 365, 534 e 530 px a 0, 100, 240 e 360 ms. A grade usa dados de teste
 e ícones do Cutefish. O GIF inclui pausas para leitura nos estados estáveis.
@@ -56,7 +57,7 @@ registrou `set_glass_material`, `set_glass_tint`, `set_glass_rim`, `set_glass`,
 as imagens acima são do toolkit sem composição. Ainda falta comparar o material
 sobre o mesmo wallpaper e medir a latência em hardware real.
 
-Pacote: 21 arquivos conferidos, sem divergências. REA
+Pacote: 8 arquivos e 16 diretórios conferidos, sem divergências. REA
 `ev_8fa080cb6394c7e3dab9a85fc7140636a82bde5b2b9cce54f1dfe6d6a672dc28`.
 
 ## Validação da versão 3.3.0

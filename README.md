@@ -73,6 +73,7 @@ nesse ambiente de teste, então não está confirmado se alguma janela chega a a
   mensagem com `Tab` ou `Enter`. O cliente padrão abre um rascunho para revisão.
 
 [Comparação com o Spotlight do macOS 26 e roteiro de validação](docs/paridade.md)
+[Migração de Python para C++20: decisões e provas de equivalência](docs/migracao-cpp.md)
 
 ## Instalar
 
@@ -110,21 +111,29 @@ cutefish-spotlight --reindex     # reindexa agora
 
 ### Compilar o executável
 
-No Debian 13, com `cutefish-toolkit` e `cmake` instalados:
+No Debian 13, com `cutefish-toolkit`, `cmake`, `pkg-config`, `libsqlite3-dev` e
+`liblzma-dev` instalados:
 
 ```bash
 cmake -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build
-python3 build_deb.py
+./build/build_deb
 ```
+
+O empacotador é `tools/build_deb.cpp`, compilado junto com o projeto: grava
+`dist/cutefish-spotlight_3.4.0_amd64.deb` a partir de `build/overlay`,
+`build/cutefish-spotlight` e `build/cutefish-spotlightd`, sem depender de Python.
 
 ### Testes
 
 ```bash
-python3 -m unittest discover -s tests
+ctest --test-dir build --output-on-failure
 ```
 
-Os testes de `inotify` e do executável só rodam no Linux; para o segundo, defina
-`SPOTLIGHT_OVERLAY` com o caminho do executável.
+São duas suítes em C++, a mesma cobertura antes escrita em `unittest`:
+`test_spotlight` (cálculo, configuração, índice, motor, filtros, atalhos, IPC) e
+`test_native` (quadros MIME do clipboard, `inotify` e o protocolo do overlay).
+Os testes de `inotify` e do overlay só rodam no Linux; o segundo usa o
+`build/overlay` gerado pelo CMake e pode ser apontado com `SPOTLIGHT_OVERLAY`.
 
 ## Limitações
 

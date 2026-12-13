@@ -1,8 +1,0 @@
-#!/usr/bin/env python3
-"""Cutefish Spotlight launcher entrypoint."""
-import sys
-sys.path.insert(0, "/usr/lib/python3/dist-packages")
-from cutefish_spotlight.controller import main
-
-if __name__ == "__main__":
-    raise SystemExit(main())

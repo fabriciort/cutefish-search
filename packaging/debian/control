@@ -4,7 +4,7 @@ Section: utils
 Priority: optional
 Architecture: amd64
 Maintainer: Cutefish Spotlight Contributors <spotlight@cutefish.local>
-Depends: cutefish-toolkit (>= 1.0~git20261207072229.3889473), cutefish-compositor, cutefish-core, libc6 (>= 2.38), libstdc++6 (>= 14), libgcc-s1, python3 (>= 3.11), systemd, xdg-utils, libglib2.0-bin
+Depends: cutefish-toolkit (>= 1.0~git20261207072229.3889473), cutefish-compositor, cutefish-core, libc6 (>= 2.38), libstdc++6 (>= 14), libgcc-s1, libsqlite3-0 (>= 3.40), systemd, xdg-utils, libglib2.0-bin
 Recommends: libnotify-bin, desktop-file-utils, cutefish-icon-theme
 Suggests: cutefish-reef, flatpak, dict
 Description: Native Cutefish Toolkit search overlay for Wayland
