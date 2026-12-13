@@ -311,13 +311,14 @@ class FileIndexStore:
         finally:
             self._indexing = False
 
-    def search(self, query: str, limit: int = 20, dirs_only: bool = False) -> list[FileEntry]:
+    def search(self, query: str, limit: int = 20, dirs_only: bool = False,
+               mime_pattern: str = "", names_only: bool = False) -> list[FileEntry]:
         q = query.strip()
-        if not q:
+        if not q and not (dirs_only or mime_pattern):
             return self.recent_files(limit=limit)
 
         tokens = [t for t in q.replace('"', " ").replace("'", " ").split() if t]
-        if not tokens:
+        if q and not tokens:
             return []
 
         fts_terms = " AND ".join(f'"{t}"*' for t in tokens[:6])
@@ -328,6 +329,10 @@ class FileIndexStore:
             with self._connect() as conn:
                 # 1. Exact/substring filename matches first (highest precision)
                 dir_filter = "AND is_dir = 1" if dirs_only else ""
+                params = ()
+                if mime_pattern:
+                    dir_filter += " AND mime LIKE ?"
+                    params = (mime_pattern,)
                 for row in conn.execute(
                     f"""
                     SELECT path, name, parent_dir, is_dir, ext, size, mtime, mime
@@ -340,7 +345,7 @@ class FileIndexStore:
                         mtime DESC
                     LIMIT ?
                     """,
-                    (like_pat, q, f"{q}%", limit),
+                    (like_pat, *params, q, f"{q}%", limit),
                 ):
                     results[row[0]] = FileEntry(
                         path=row[0], name=row[1], parent_dir=row[2],
@@ -349,7 +354,7 @@ class FileIndexStore:
                     )
 
                 # 2. FTS5 full-text + path search
-                if len(results) < limit:
+                if tokens and not names_only and len(results) < limit:
                     try:
                         for row in conn.execute(
                             f"""
@@ -361,7 +366,7 @@ class FileIndexStore:
                             ORDER BY bm25(files_fts, 10.0, 2.0, 1.0), f.mtime DESC
                             LIMIT ?
                             """,
-                            (fts_terms, limit),
+                            (fts_terms, *params, limit),
                         ):
                             if row[0] not in results:
                                 results[row[0]] = FileEntry(
@@ -375,7 +380,7 @@ class FileIndexStore:
             pass
 
         # 3. Optional plocate fallback (Debian 13 fast system-wide search)
-        if self.config.enable_plocate_fallback and len(results) < limit and len(q) >= 3:
+        if not (mime_pattern or names_only) and self.config.enable_plocate_fallback and len(results) < limit and len(q) >= 3:
             plocate_bin = shutil.which("plocate") or shutil.which("locate")
             if plocate_bin:
                 try:

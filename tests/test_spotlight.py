@@ -15,7 +15,7 @@ from cutefish_spotlight.apps import _parse_desktop_file, _discover_reef_bundles
 from cutefish_spotlight.calculator import evaluate_conversion, evaluate_math
 from cutefish_spotlight.clipboard_store import ClipboardStore
 from cutefish_spotlight.config import SpotlightConfig, UsageStateStore
-from cutefish_spotlight.controller import row
+from cutefish_spotlight.controller import mail_uri, preview, row
 from cutefish_spotlight.dictionary import is_direct_url, parse_define_query
 from cutefish_spotlight.engine import SpotlightEngine, fuzzy_score
 from cutefish_spotlight.indexer import FileIndexStore
@@ -131,6 +131,47 @@ class TestIndexerAndSearch(unittest.TestCase):
 
             act_res = eng.search("bloquear", mode="actions")
             self.assertTrue(any("Bloquear" in r.title for r in act_res))
+
+
+class SpotlightFlows(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        cfg = SpotlightConfig(indexed_dirs=[tmp.name], enable_plocate_fallback=False)
+        self.store = UsageStateStore(self.root / "usage.db")
+        self.engine = SpotlightEngine(cfg, FileIndexStore(cfg, self.root / "index.db"),
+                                      ClipboardStore(cfg, self.root / "clips.db"), self.store)
+
+    def test_filter_before_limit_and_preview(self):
+        for name in ["reunião.pdf", "reunião.md", "reunião.png", "notas.txt"]:
+            path = self.root / name
+            path.write_text("reunião sobre o Cutefish")
+            self.engine.index_store.upsert_path(path)
+        result = self.engine.search("/PDF")[0]
+        self.assertEqual(row(result, "")["prefix"], "kind:pdf ")
+        self.assertEqual([r.title for r in self.engine.search("kind:pdf reunião")], ["reunião.pdf"])
+        self.assertEqual([r.title for r in self.engine.search("tipo:imagens")], ["reunião.png"])
+        self.assertEqual(len(self.engine.search("name:reunião")), 3)
+        text = self.engine.search("kind:text Cutefish")[0]
+        self.assertIn("reunião", preview(text)["body"])
+        Path(text.payload["path"]).unlink()
+        self.assertIn("indisponível", preview(text)["body"])
+
+    def test_quick_key_and_draft(self):
+        self.store.assign_key("action:mail", "EM")
+        with self.assertRaises(ValueError):
+            self.store.assign_key("action:lock", "em")
+        self.engine.quick_keys = self.store.quick_keys()
+        hit = row(self.engine.search("em ana@example.org")[0], "")
+        self.assertTrue(hit["compose"])
+        self.assertEqual(hit["argument"], "ana@example.org")
+        self.assertEqual(mail_uri(hit["argument"], "Oi & olá", "#1"),
+                         "mailto:ana@example.org?subject=Oi%20%26%20ol%C3%A1&body=%231")
+        with self.assertRaises(ValueError):
+            mail_uri("ana@example.org\nBcc:x", "", "")
+        self.store.assign_key("action:mail", "")
+        self.assertEqual(self.store.quick_keys(), {})
 
 
 class TestIpcAndParsing(unittest.TestCase):

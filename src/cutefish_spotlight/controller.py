@@ -2,10 +2,14 @@
 import argparse
 import fcntl
 import json
+import os
+from pathlib import Path
+import stat
 import subprocess
 import sys
 import threading
 import time
+from urllib.parse import quote, urlencode
 
 from .ipc import UnixIpcServer, daemon_socket_path, parse_spotlight_uri, send_ipc_message, ui_socket_path
 from .shortcuts import shortcut
@@ -23,13 +27,58 @@ def row(result, text):
                 "file": "text-x-generic", "folder": "folder"}.get(result.kind, "application-x-executable")
     data = dict(title=title, detail=result.subtitle, icon=result.icon, suffix=suffix, fallback=fallback,
                 confirm=result.item_id in {"action:shutdown", "action:reboot", "action:empty_trash", "action:clear_clipboard"})
-    if result.kind in ("conversion", "calc"):
+    if result.kind == "action":
+        data["action"] = True
+        data["alias"] = result.payload["alias"]
+        data["compose"] = result.item_id == "action:mail"
+        data["argument"] = result.payload.get("argument", "")
+    elif result.kind == "filter":
+        data["prefix"] = result.payload["prefix"]
+    elif result.kind in ("file", "folder"):
+        path = Path(result.payload["path"]).absolute()
+        data.update(path=str(path), uri=path.as_uri())
+    elif result.kind in ("url", "web"):
+        data["url"] = result.payload["url"]
+    elif result.kind in ("conversion", "calc"):
         data["copy"] = str(result.payload["raw_value"])
     elif result.kind == "clipboard":
         data["copy"] = result.payload["content"]
     elif result.kind == "dictionary":
         data["copy"] = result.payload["definition"]
     return data
+
+
+def preview(result):
+    """Read a bounded excerpt only when the user requests a preview."""
+    if result.kind != "file":
+        return {"body": row(result, "").get("copy", result.subtitle)[:2000]}
+    path = Path(result.payload["path"])
+    try:
+        info = path.lstat()
+        if not stat.S_ISREG(info.st_mode):
+            return {"body": str(path)}
+        mime = result.payload.get("mime") or "application/octet-stream"
+        details = f"{mime}  ·  {info.st_size:,} bytes\n{path}"
+        if mime in ("image/png", "image/jpeg", "image/webp", "image/gif", "image/bmp"):
+            return {"image": str(path), "body": details}
+        if mime.startswith("text/") or path.suffix.lower() in {".json", ".md", ".yaml", ".toml"}:
+            fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+            with os.fdopen(fd, "rb") as stream:
+                if stat.S_ISREG(os.fstat(fd).st_mode):
+                    text = stream.read(4096).decode("utf-8", errors="replace")
+                    if text and "\x00" not in text:
+                        return {"body": text[:2000]}
+        return {"body": details}
+    except OSError:
+        return {"body": "Arquivo indisponível"}
+
+
+def mail_uri(address, subject, body):
+    address = address.strip()
+    if address.count("@") != 1 or not all(address.split("@")) or any(c.isspace() for c in address):
+        raise ValueError("Informe um endereço de e-mail")
+    params = urlencode({"subject": " ".join(subject.splitlines()), "body": body}, quote_via=quote)
+    return "mailto:" + quote(address, safe="@") + "?" + params
 
 
 def run_overlay():
@@ -67,6 +116,24 @@ def run_overlay():
                     print(f"Pesquisa: {exc}", file=sys.stderr)
                     results = []
                 deliver(dict(op="results", id=last_id, rows=[row(r, text) for r in results]))
+            elif op in ("assign", "compose") and last_id == msg["id"] and 0 <= msg["index"] < len(results):
+                item = results[msg["index"]]
+                error = ""
+                try:
+                    if op == "assign" and item.kind == "action":
+                        engine.usage_store.assign_key(item.item_id, msg["alias"])
+                        engine.quick_keys = engine.usage_store.quick_keys()
+                    elif op == "compose" and item.item_id == "action:mail":
+                        ok, detail = engine._open_path(mail_uri(msg["address"], msg["subject"], msg["body"]))
+                        if not ok:
+                            error = detail
+                    else:
+                        error = "Ação indisponível"
+                except Exception as exc:
+                    error = str(exc)
+                deliver(dict(op="form", id=last_id, error=error))
+            elif op == "preview" and last_id == msg["id"] and 0 <= msg["index"] < len(results):
+                deliver({**msg, **preview(results[msg["index"]])})
             elif op == "activate" and last_id == msg["id"] and 0 <= msg["index"] < len(results):
                 ok, message = engine.activate(results[msg["index"]], msg["secondary"])
                 if message == "INTERNAL:open_settings":

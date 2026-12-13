@@ -176,6 +176,7 @@ class UsageStateStore:
 
     def _init_db(self) -> None:
         with self._connect() as conn:
+            conn.execute("CREATE TABLE IF NOT EXISTS quick_keys (action TEXT PRIMARY KEY, alias TEXT UNIQUE)")
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS frecency (
@@ -195,6 +196,24 @@ class UsageStateStore:
                 )
                 """
             )
+
+    def quick_keys(self) -> dict[str, str]:
+        with self._connect() as conn:
+            return dict(conn.execute("SELECT action, alias FROM quick_keys"))
+
+    def assign_key(self, action: str, alias: str) -> None:
+        alias = alias.strip().lower()
+        if alias and not (alias.isalpha() and alias.isascii() and len(alias) <= 8):
+            raise ValueError("Use de 1 a 8 letras (a–z)")
+        with self._connect() as conn:
+            if not alias:
+                conn.execute("DELETE FROM quick_keys WHERE action=?", (action,))
+            else:
+                try:
+                    conn.execute("INSERT INTO quick_keys VALUES (?,?) ON CONFLICT(action) "
+                                 "DO UPDATE SET alias=excluded.alias", (action, alias))
+                except sqlite3.IntegrityError:
+                    raise ValueError("Atalho já atribuído a outra ação") from None
 
     def record_use(self, item_id: str, category: str) -> None:
         now = time.time()

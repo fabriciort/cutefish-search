@@ -18,6 +18,16 @@ from .config import SpotlightConfig, UsageStateStore
 from .dictionary import is_direct_url, lookup_word, parse_define_query
 from .indexer import FileIndexStore
 
+FILTERS = {
+    "pdf": ("PDF", "application/pdf", ("pdfs",)),
+    "images": ("Imagens", "image/%", ("image", "imagem", "imagens", "fotos")),
+    "folders": ("Pastas", "inode/directory", ("folder", "pasta", "pastas")),
+    "movies": ("Vídeos", "video/%", ("movie", "video", "videos", "vídeos")),
+    "audio": ("Áudio", "audio/%", ("music", "áudio", "música")),
+    "text": ("Texto", "text/%", ("texto",)),
+    "apps": ("Aplicativos", "", ("app", "application", "applications", "aplicativos")),
+}
+
 
 @dataclass
 class SearchResult:
@@ -79,6 +89,7 @@ class SpotlightEngine:
         self.clipboard_store = clipboard_store or ClipboardStore(self.config)
         self.usage_store = usage_store or UsageStateStore()
         self._apps: list[AppEntry] = []
+        self.quick_keys = self.usage_store.quick_keys()
         self._actions: list[ActionItem] = []
         self.refresh_catalogs()
 
@@ -94,6 +105,36 @@ class SpotlightEngine:
         mode = (mode or "all").lower()
         frecency = self.usage_store.get_frecency_scores()
         results: list[SearchResult] = []
+        if mode in ("all", "actions"):
+            alias, _, argument = q.partition(" ")
+            for act in self._actions:
+                if alias and self.quick_keys.get(act.action_id) == alias.lower() and (
+                        not argument or act.internal == "compose_mail"):
+                    hit = self._action_to_result(act, 200)
+                    hit.payload["argument"] = argument
+                    return [hit]
+        if mode in ("all", "files"):
+            token, _, rest = q.partition(" ")
+            prefix, _, value = token.casefold().partition(":")
+            slash = token.startswith("/") and "/" not in token[1:] and not Path(token).is_file()
+            if slash:
+                value = token[1:].casefold()
+            if slash or (":" in token and prefix in ("kind", "tipo")):
+                for key, (label, mime, aliases) in FILTERS.items():
+                    if slash and not rest and any(a.startswith(value) for a in (key, *aliases)):
+                        results.append(SearchResult("filter:"+key, "Filtros", label, "Enter para filtrar",
+                                                    "system-search", 100, "filter", {"prefix": f"kind:{key} "}))
+                    elif value in (key, *aliases):
+                        if key == "apps":
+                            return self.search(rest, "apps")
+                        return [self._file_to_result(f, 90) for f in
+                                self.index_store.search(rest, limit=35, mime_pattern=mime)]
+                if results and (token == "/" or not Path(token).is_dir()):
+                    return results
+            if prefix in ("name", "nome", "title", "título") and ":" in q:
+                term = q.split(":", 1)[1].strip()
+                return [self._file_to_result(f, 90) for f in
+                        self.index_store.search(term, limit=35, names_only=True)] if term else []
 
         # Dedicated browse modes when query is empty (matching macOS 26 Spotlight!)
         if not q:
@@ -407,7 +448,7 @@ class SpotlightEngine:
             icon=act.icon,
             score=score,
             kind="action",
-            payload={"action": act.__dict__},
+            payload={"action": act.__dict__, "alias": self.quick_keys.get(act.action_id, "")},
         )
 
     def _clip_to_result(self, entry, score: float) -> SearchResult:

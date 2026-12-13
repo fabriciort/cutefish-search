@@ -32,6 +32,12 @@ def _first_available(*candidates: tuple[str, list[str]]) -> list[str]:
 def get_actions() -> list[ActionItem]:
     actions = [
         ActionItem(
+            action_id="action:mail", name="Enviar e-mail",
+            description="Preparar mensagem no aplicativo de e-mail",
+            keywords=["email", "mail", "mensagem", "enviar"], icon="mail-message-new",
+            internal="compose_mail",
+        ),
+        ActionItem(
             action_id="action:reindex",
             name="Reindexar Arquivos do Spotlight",
             description="Atualiza imediatamente o índice SQLite FTS5 de arquivos e pastas",

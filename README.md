@@ -44,15 +44,32 @@ nesse ambiente de teste, então não está confirmado se alguma janela chega a a
   campo vazio volta à busca geral.
 - **Aplicativos**: grade de cinco colunas. Navegue com as setas, `Page Up`/`Page Down`
   ou a roda do mouse. `Enter` abre o aplicativo selecionado. Digitar filtra em lista.
+  Com a busca vazia, `Ctrl+L` ou o botão no canto direito alterna entre grade e lista.
 - **Completar inline**: `Tab` ou `→` aceita a sugestão em cinza claro.
 - **Resultados em uma coluna**: ↑/↓ ou roda do mouse, `Enter` abre, `Ctrl+Enter` mostra o arquivo
   na pasta, ações destrutivas pedem um segundo `Enter`.
 - **Calculadora e conversor**: `Enter` copia o resultado.
+- **Filtros**: digite `/` e escolha um tipo com `Enter`, ou use `kind:pdf contrato`,
+  `tipo:imagens viagem`, `kind:folders`, `kind:audio`, `kind:movies`, `kind:text`,
+  `kind:apps` e `nome:relatório`. A barra de categorias permite trocar de fonte sem
+  apagar a consulta. Os filtros de tipo de arquivo usam o índice local.
+- **Prévia**: `Ctrl+Y` no primeiro resultado ou `Espaço` depois de navegar com as
+  setas. Use ↑/↓ para mudar de item e `Esc` para voltar. Imagens compatíveis,
+  trechos de texto e dados do arquivo aparecem sem abrir o aplicativo externo.
+  `Ctrl+R` abre a pasta; `Ctrl+C` copia o resultado quando não há texto selecionado.
+- **Consultas recentes**: ↑ no campo vazio recupera a última consulta; ↑/↓ percorrem
+  até 20 consultas em memória no processo residente, exceto no modo Histórico.
+- **Teclas rápidas**: selecione uma ação e pressione `Ctrl+K`. Digite de uma a oito
+  letras e confirme com `Enter`. Salve em branco para remover. Por exemplo, atribua
+  `em` a **Enviar e-mail** e procure `em ana@example.org`. Preencha assunto e
+  mensagem com `Tab` ou `Enter`. O cliente padrão abre um rascunho para revisão.
+
+[Comparação com o Spotlight do macOS 26 e roteiro de validação](docs/paridade.md)
 
 ## Instalar
 
 ```bash
-sudo apt install ./cutefish-spotlight_3.2.0_amd64.deb
+sudo apt install ./cutefish-spotlight_3.3.0_amd64.deb
 ```
 
 O atalho **Super+Space** (ou **Alt+Space**, se o primeiro já estiver em uso) é registrado quando a

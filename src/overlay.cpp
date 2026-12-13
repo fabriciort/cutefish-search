@@ -2,6 +2,7 @@
 #include <array>
 #include <cmath>
 #include <iostream>
+#include <vector>
 #include <sys/epoll.h>
 #include <unistd.h>
 #include <base/event_loop.h>
@@ -11,6 +12,7 @@
 #include <ui/application.h>
 #include <ui/clipboard.h>
 #include <ui/icon.h>
+#include <ui/image_view.h>
 #include <ui/keys.h>
 #include <ui/label.h>
 #include <ui/painter.h>
@@ -32,6 +34,9 @@ constexpr int columns = 5, gridPage = columns * 4;
 constexpr double cellWidth = 124, cellHeight = 96;
 constexpr double center(int i) { return pill - header/2 - (3-i)*pitch; }
 constexpr std::array hints{"Busca do Spotlight", "Aplicativos", "Arquivos", "Ações", "Área de transferência"};
+constexpr std::array filters{"Tudo", "Aplicativos", "Arquivos", "Ações", "Histórico"};
+constexpr double filterHeight = 40, chipWidth = 124;
+using History = std::vector<std::string>;
 
 void send(Json::Object fields)
 {
@@ -54,7 +59,19 @@ public:
 class Panel : public View {
     Window& host;
     Field* field;
-    Label *ghost, *status, *shortcut;
+    Label *ghost, *status, *shortcut, *layoutButton;
+    std::array<Label*, 5> chips;
+    Label *previewTitle, *previewBody, *previewHelp;
+    ImageView* picture;
+    History& history;
+    int recalled = -1;
+    enum class Form { None, Alias, Address, Subject, Body };
+    Form form = Form::None;
+    std::string original, address, subject;
+    bool submitting = false;
+    bool looking = false, navigated = false;
+    bool filtered() const { return form==Form::None && !looking && !field->text().empty(); }
+    double top() const { return header + (filtered() ? filterHeight : 0); }
     Label measure;
     struct Row { ThemeIcon* icon; Label *title, *detail; };
     std::array<Row, gridPage> rows;
@@ -69,7 +86,16 @@ class Panel : public View {
     Path outline;
     double progress = 0, startProgress = 0, endProgress = 0;
     int hovered = 0;
-    bool grid() const { return mode == 1 && field->text().empty(); }
+    bool listApps = false;
+    bool browsingApps() const { return mode==1 && field->text().empty(); }
+    bool grid() const { return browsingApps() && !listApps; }
+    void toggleLayout()
+    {
+        listApps=!listApps;
+        first=0;
+        field->setGeometry({60,0,pill-152,header});
+        refresh();
+    }
     base::Timer debounce;
 
     template<class T> T* child(RectF frame)
@@ -148,7 +174,7 @@ class Panel : public View {
         host.setBodyShape(outline);
         host.setBackgroundBlur({0, 0, pill, h}, 0);
         host.setBackgroundBlurShape(outline);
-        field->setGeometry({60,0,pill-85-(progress>0 ? 4*pitch : 0),header});
+        field->setGeometry({60,0,pill-85-(progress>0 ? 4*pitch : browsingApps() ? 67 : 0),header});
         requestPaint();
     }
 
@@ -170,9 +196,56 @@ class Panel : public View {
         if (!progress) expand.start();
     }
 
+    void edit(Form step, const std::string& value = "")
+    {
+        if (form==Form::None) original=field->text();
+        form=step;
+        looking=confirming=false;
+        for (auto* chip : chips) chip->setVisible(false);
+        for (auto& r : rows) {
+            r.icon->setVisible(false);
+            r.title->setVisible(false);
+            r.detail->setVisible(false);
+        }
+        for (Label* label : {ghost,previewTitle,previewBody,previewHelp}) label->setVisible(false);
+        picture->setVisible(false);
+        field->setText(value);
+        field->selectAll();
+        field->setPlaceholder(step==Form::Alias ? "Tecla rápida" : step==Form::Address ? "Destinatário" :
+                              step==Form::Subject ? "Assunto" : "Mensagem");
+        status->setGeometry({24,header,592,48});
+        status->setVisible(true);
+        status->setText(step==Form::Alias ? results[selected]["title"].toString()+"  ·  Enter salva, vazio remove" :
+                        step==Form::Body ? "Enter abre o rascunho no cliente de e-mail  ·  Esc volta" :
+                        "Enviar e-mail  ·  Tab ou Enter avança  ·  Esc volta");
+        resizePanel(header+54);
+        requestPaint();
+    }
+
+    void finishForm()
+    {
+        form=Form::None;
+        submitting=false;
+        field->setText(original);
+        search();
+    }
+
     void refresh()
     {
         const int count = results.size();
+        layoutButton->setVisible(browsingApps() && !looking && !progress);
+        layoutButton->setText(listApps ? "Grade" : "Lista");
+        for (auto* chip : chips) chip->setVisible(filtered());
+        previewTitle->setVisible(looking);
+        previewBody->setVisible(looking);
+        previewHelp->setVisible(looking);
+        picture->setVisible(false);
+        picture->setSource("");
+        if (looking) {
+            previewTitle->setText(results[selected]["title"].toString());
+            previewBody->setText("Carregando…");
+            send({{"op","preview"},{"id",generation},{"index",selected}});
+        }
         const bool tiles = grid();
         int capacity = tiles ? gridPage : page;
         int stride = tiles ? columns : 1;
@@ -181,12 +254,13 @@ class Panel : public View {
         for (int i = 0; i < gridPage; ++i) {
             auto [icon, title, detail] = rows[i];
             int idx = first + i;
-            bool show = i < capacity && idx < count;
+            bool show = !looking && i < capacity && idx < count;
             icon->setVisible(show);
             title->setVisible(show);
             detail->setVisible(show && !tiles);
             if (!show) continue;
-            double x = 10 + (i%columns)*cellWidth, y = header + 4 + (tiles ? i/columns*cellHeight : i*rowHeight);
+            double x = 10 + (i%columns)*cellWidth, y = top() + 4 + (tiles ? i/columns*cellHeight : i*rowHeight);
+            detail->setGeometry({68,y+27,pill-100,19});
             icon->setGeometry(tiles ? RectF{x+34,y+8,56,56} : RectF{22,y+10,34,34});
             icon->setSize(tiles ? 56 : 34);
             title->setGeometry(tiles ? RectF{x+4,y+66,cellWidth-8,22} : RectF{68,y+4,pill-100,24});
@@ -197,11 +271,15 @@ class Panel : public View {
             if (icon->path(1).empty())
                 icon->setIconName(r["fallback"].toString("application-x-executable"));
             title->setText(r["title"].toString());
-            const Color color = idx == selected ? Color::rgb(0xffffff) : ink;
+            const Color color = idx == selected && navigated ? Color::rgb(0xffffff) : ink;
             title->setColor(color);
             detail->setColor(color.withAlpha(idx == selected ? .85 : .65));
-            detail->setText(idx == selected && confirming ? "Pressione Enter novamente para confirmar"
-                                                           : r["detail"].toString());
+            auto detailText = r["detail"].toString();
+            if (r["action"].toBool()) {
+                auto alias = r["alias"].toString();
+                detailText = (alias.empty() ? "Ctrl+K" : alias+" · Ctrl+K")+"  ·  "+detailText;
+            }
+            detail->setText(idx == selected && confirming ? "Pressione Enter novamente para confirmar" : detailText);
         }
         completion = count ? results[selected]["suffix"].toString() : "";
         measure.setText(field->text());
@@ -209,12 +287,13 @@ class Panel : public View {
         ghost->setGeometry({60 + offset, 0, std::max(0., pill - 85 - offset), header});
         ghost->setText(completion);
         ghost->setColor(ink.withAlpha(.4));
-        ghost->setVisible(!completion.empty() && offset < pill - 85);
+        ghost->setVisible(!looking && !completion.empty() && offset < pill - 85);
         bool empty = !count && !pending && (mode || !field->text().empty());
         status->setVisible(empty);
+        status->setGeometry({28,top(),pill-56,54});
         status->setText(mode == 4 && field->text().empty() ? "Abrir histórico do Cutefish ↵" : "Nenhum resultado");
         int lines = (std::min(capacity,count)+stride-1)/stride;
-        if (!pending) resizePanel(header + (count || empty ? 12 + (tiles && count ? cellHeight : rowHeight) * std::max(1,lines) : 0));
+        if (!pending) resizePanel(looking ? 442 : top() + (count || empty ? 12 + (tiles && count ? cellHeight : rowHeight) * std::max(1,lines) : 0));
         requestPaint();
     }
 
@@ -223,6 +302,7 @@ class Panel : public View {
         ++generation;
         debounce.stop();
         confirming = false;
+        looking = navigated = false;
         selected = first = 0;
         results.clear();
         pending = mode || !field->text().empty();
@@ -244,6 +324,12 @@ class Panel : public View {
     void dismiss()
     {
         if (!visible) return;
+        auto text = field->text();
+        if (form==Form::None && mode!=4 && !text.empty() && text!="/" && recalled<0) {
+            std::erase(history,text);
+            history.insert(history.begin(),text);
+            if (history.size()>20) history.pop_back();
+        }
         visible = false;
         ++generation;
         debounce.stop();
@@ -257,6 +343,7 @@ class Panel : public View {
     void select(int index)
     {
         if (results.empty()) return;
+        navigated = true;
         selected = std::clamp(index, 0, int(results.size()) - 1);
         confirming = false;
         refresh();
@@ -273,7 +360,18 @@ class Panel : public View {
             return;
         }
         auto& result = results[selected];
+        if (result["compose"].toBool()) {
+            address=result["argument"].toString();
+            edit(address.empty() ? Form::Address : Form::Subject);
+            return;
+        }
+        if (result["prefix"].isString()) {
+            field->setText(result["prefix"].toString());
+            search();
+            return;
+        }
         if (!confirming && result["confirm"].toBool()) {
+            looking=false;
             confirming = true;
             refresh();
             return;
@@ -288,17 +386,69 @@ class Panel : public View {
     bool keyDown(const KeyEvent& e)
     {
         bool ctrl = e.modifiers & (ControlModifier | SuperModifier);
+        if (form!=Form::None) {
+            if (submitting) return true;
+            if (e.key==key::Escape) { finishForm(); return true; }
+            if (e.key!=key::Return && e.key!=key::KeypadEnter && e.key!=key::Tab) return false;
+            if (e.repeat) return true;
+            if (form==Form::Address) {
+                address=field->text();
+                edit(Form::Subject);
+            } else if (form==Form::Subject) {
+                subject=field->text();
+                edit(Form::Body);
+            } else {
+                submitting=true;
+                if (form==Form::Alias)
+                    send({{"op","assign"},{"id",generation},{"index",selected},{"alias",field->text()}});
+                else send({{"op","compose"},{"id",generation},{"index",selected},{"address",address},
+                           {"subject",subject},{"body",field->text()}});
+            }
+            return true;
+        }
         if (ctrl && e.key >= '0' && e.key <= '4') {
             switchMode(e.key - '0');
             return true;
         }
+        if (ctrl && e.key=='l' && browsingApps() && !looking) { toggleLayout(); return true; }
         if (ctrl && e.key == 'v' && mode == 4) {
             dismiss();
             send({{"op", "history"}});
             return true;
         }
+        if (ctrl && !results.empty()) {
+            const auto& r = results[selected];
+            if (e.key=='k' && r["action"].toBool()) { edit(Form::Alias,r["alias"].toString()); return true; }
+            if (e.key=='r' && r["path"].isString()) { activate(true); return true; }
+            if (e.key=='c' && !field->hasSelection()) {
+                if (r["uri"].isString()) {
+                    MimeData data;
+                    data.setText(r["path"].toString());
+                    data.setUrls({r["uri"].toString()});
+                    Clipboard::setMimeData(data);
+                } else Clipboard::setText(r["copy"].toString(r["url"].toString(r["title"].toString())));
+                return true;
+            }
+        }
+        if ((e.key==key::Space && (navigated || looking || grid())) || (ctrl && e.key=='y')) {
+            if (!results.empty() && !results[selected]["prefix"].isString()) {
+                if (!e.repeat) { looking = !looking; confirming = false; refresh(); }
+                return true;
+            }
+        }
+        if (!mode && !looking && !history.empty() &&
+            ((e.key==key::Up && (field->text().empty() || recalled>=0)) ||
+             (e.key==key::Down && recalled>=0))) {
+            recalled = std::clamp(recalled+(e.key==key::Up ? 1 : -1),-1,int(history.size())-1);
+            field->setText(recalled<0 ? "" : history[recalled]);
+            search();
+            return true;
+        }
         switch (e.key) {
-        case key::Escape: dismiss(); return true;
+        case key::Escape:
+            if (looking) { looking=false; confirming=false; refresh(); }
+            else dismiss();
+            return true;
         case key::BackSpace:
             if (!mode || !field->text().empty()) return false;
             switchMode(0); return true;
@@ -335,11 +485,21 @@ class Panel : public View {
     {
         auto [x, y] = e.position;
         if (e.button != MouseButton::Left) return;
+        if (form!=Form::None) return;
         if (int next = buttonAt(x,y)) { switchMode(next); return; }
+        if (browsingApps() && !looking && x>=pill-88 && y<header) { toggleLayout(); return; }
         if (mode && x<56 && y<header) { switchMode(0); return; }
         if (y < header) { field->setFocus(); host.startMove(); return; }
-        if (y<header+4) return;
-        int i = int((y - header - 4) / rowHeight);
+        if (looking) { looking=false; confirming=false; refresh(); return; }
+        if (filtered() && y<top()) {
+            if (x>=10 && x<pill-10) {
+                int next = int((x-10)/chipWidth);
+                if (next!=mode) switchMode(next);
+            }
+            return;
+        }
+        if (y<top()+4) return;
+        int i = int((y - top() - 4) / rowHeight);
         if (grid()) {
             if (x<10 || x>=pill-10) return;
             i = int((y-header-4)/cellHeight)*columns + int((x-10)/cellWidth);
@@ -352,6 +512,7 @@ class Panel : public View {
 
     bool scroll(const ScrollEvent& e) override
     {
+        if (form!=Form::None) return true;
         wheel += e.deltaY;
         if (std::abs(wheel) >= 25) {
             select(selected + int(wheel / 25)*(grid() ? columns : 1));
@@ -392,25 +553,31 @@ class Panel : public View {
             p.strokePath(glyph, ink.withAlpha(opacity), 1.8);
         };
         if (mode) drawIcon(mode-1,32,.75);
+        if (browsingApps() && !looking && !progress)
+            p.fillRoundedRect({pill-86,13,68,30},12,ink.withAlpha(.09));
         for (int i=0; i<4; ++i) {
             if (split(i)==0) continue;
             if (hovered==i+1)
                 p.fillRoundedRect({center(i)-26,2,52,52},26,ink.withAlpha(.07));
             drawIcon(i,center(i),split(i)*.8);
         }
-        if (height > header)
+        if (filtered()) {
+            for (int i=0; i<5; ++i)
+                p.fillRoundedRect({13+i*chipWidth,header+6,chipWidth-6,27},10,
+                                  i==mode ? Color::rgb(0x087df6).withAlpha(.26) : Color::rgb(0xffffff).withAlpha(.29));
+        } else if (height > header)
             p.drawHorizontalLine(18, header, pill - 36, ink.withAlpha(.14));
-        if (!results.empty()) {
+        if (!looking && form==Form::None && !results.empty()) {
             int i = selected-first;
             RectF selection = grid() ? RectF{12+i%columns*cellWidth,header+4+i/columns*cellHeight,cellWidth-4,cellHeight}
-                                     : RectF{9,header+4+i*rowHeight,pill-18,rowHeight};
-            p.fillRoundedRect(selection,17,Color::rgb(0x087df6));
+                                     : RectF{9,top()+4+i*rowHeight,pill-18,rowHeight};
+            p.fillRoundedRect(selection,17,navigated ? Color::rgb(0x087df6) : ink.withAlpha(.10));
         }
     }
 
 public:
-    Panel(Window& w, int& serial, std::function<void()> close)
-        : host(w), generation(serial), closePanel(std::move(close)), expand(&w), reveal(&w)
+    Panel(Window& w, int& serial, History& recent, std::function<void()> close)
+        : host(w), history(recent), generation(serial), closePanel(std::move(close)), expand(&w), reveal(&w)
     {
         host.setBackgroundColor(Color{0,0,0,0});
         host.setUserResizable(false);
@@ -434,6 +601,7 @@ public:
             preview();
         };
         reveal.onFinished = [this] {
+            layoutButton->setVisible(browsingApps() && !looking && !progress);
             if (!progress && height!=target) expand.start();
         };
         expand.setDuration(205ms);
@@ -450,12 +618,31 @@ public:
         field->setFontSize(26);
         field->setCaretWidth(2);
         field->handle = [this](auto& e) { return keyDown(e); };
-        field->onTextEdited = [this] { search(); };
+        field->onTextEdited = [this] {
+            if (form==Form::None) { recalled=-1; search(); }
+        };
         measure.setFontSize(26);
         ghost = label({},26);
         shortcut = label({pill-4*pitch-71,0,64,header},13,550);
         shortcut->setVisible(false);
         status = label({28,header,pill-56,54},16);
+        layoutButton=label({pill-86,13,68,30},14,500);
+        layoutButton->setTextAlignment(Label::TextAlignment::Center);
+        for (int i=0; i<5; ++i) {
+            chips[i]=label({10+i*chipWidth,header+6,chipWidth,27},14,500);
+            chips[i]->setTextAlignment(Label::TextAlignment::Center);
+            chips[i]->setText(filters[i]);
+        }
+        previewTitle=label({24,66,592,32},19,600);
+        previewBody=label({24,104,592,290},15);
+        previewBody->setWrap(true);
+        previewBody->setVerticallyCentered(false);
+        previewHelp=label({24,402,592,26},13);
+        previewHelp->setText("↑ ↓  Navegar       Esc  Voltar       Ctrl+C  Copiar       Enter  Abrir");
+        picture=child<ImageView>({24,102,592,244});
+        picture->setFillMode(ImageView::FillMode::PreserveAspectFit);
+        picture->setSourceSize({592,244});
+        picture->setAutoTransform(true);
         for (int i = 0; i < gridPage; ++i) {
             double y = header + 4 + i*rowHeight;
             rows[i] = {child<ThemeIcon>({22,y+10,34,34}), label({68,y+4,pill-100,24},16,550),
@@ -469,7 +656,24 @@ public:
     void receive(const Json& msg)
     {
         auto op = msg["op"].toString();
-        if (op == "results") {
+        if (op == "form") {
+            if (!submitting || msg["id"].toInt()!=generation) return;
+            submitting=false;
+            auto error=msg["error"].toString();
+            if (!error.empty()) {
+                if (form==Form::Body) edit(Form::Address,address);
+                status->setText(error);
+            } else if (form==Form::Alias) finishForm();
+            else dismiss();
+        } else if (op == "preview") {
+            if (!looking || msg["id"].toInt()!=generation || msg["index"].toInt()!=selected) return;
+            bool image = msg["image"].isString();
+            picture->setSource(msg["image"].toString());
+            picture->setVisible(image);
+            previewBody->setGeometry(image ? RectF{24,352,592,46} : RectF{24,104,592,290});
+            previewBody->setMaximumLineCount(image ? 2 : 14);
+            previewBody->setText(msg["body"].toString());
+        } else if (op == "results") {
             if (!visible || msg["id"].toInt() != generation) return;
             pending = false;
             results = msg["rows"].toArray();
@@ -479,6 +683,9 @@ public:
         } else if (op == "show" || op == "toggle") {
             if (visible && op == "toggle") { dismiss(); return; }
             visible = true;
+            form=Form::None;
+            submitting=false;
+            recalled = -1;
             field->setText(msg["text"].toString());
             mode = 0;
             switchMode(std::clamp<int>(msg["mode"].toInt(), 0, 4));
@@ -520,6 +727,7 @@ int main(int argc, char** argv)
     std::unique_ptr<Window> window;
     Panel* view = nullptr;
     int serial = 0;
+    History history;
     bool firstOpen = true;
     Window::setPointerMovedHandler([](Window* w, PointF from, bool wasInside) {
         auto point = w->pointerPosition();
@@ -534,7 +742,7 @@ int main(int argc, char** argv)
     };
     auto open = [&] {
         window = std::make_unique<Window>();
-        auto panel = std::make_unique<Panel>(*window, serial, [&] { loop->post(release); });
+        auto panel = std::make_unique<Panel>(*window, serial, history, [&] { loop->post(release); });
         view = panel.get();
         window->setContentView(std::move(panel));
         window->onCloseRequested = [&] { if (view) view->lostFocus(); };
@@ -579,7 +787,7 @@ int main(int argc, char** argv)
                 } else if (test && op == "click") {
                     TestInput::click(*window, {(*msg)["x"].toDouble(), (*msg)["y"].toDouble()});
                 } else if (test && op == "key") {
-                    TestInput::typeKey(*window, (*msg)["key"].toInt(), (*msg)["mods"].toInt());
+                    TestInput::typeKey(*window, (*msg)["key"].toInt(), (*msg)["mods"].toInt(), (*msg)["text"].toString());
                 } else view->receive(*msg);
             }
             buffer.erase(0, end+1);
