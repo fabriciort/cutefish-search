@@ -16,7 +16,7 @@ SRC_PKG = ROOT / "src" / "cutefish_spotlight"
 PACKAGING = ROOT / "packaging"
 DIST_DIR = ROOT / "dist"
 PACKAGE_NAME = "cutefish-spotlight"
-VERSION = "3.1.0"
+VERSION = "3.2.0"
 ARCH = "amd64"
 
 

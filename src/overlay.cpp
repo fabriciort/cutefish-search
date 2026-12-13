@@ -27,7 +27,10 @@ using Json = base::json::Value;
 
 namespace {
 constexpr int page = 7;
-constexpr double pill = 640, header = 56, rowHeight = 54, extra = 228;
+constexpr double pill = 640, header = 56, rowHeight = 54, pitch = 66;
+constexpr int columns = 5, gridPage = columns * 4;
+constexpr double cellWidth = 124, cellHeight = 96;
+constexpr double center(int i) { return pill - header/2 - (3-i)*pitch; }
 constexpr std::array hints{"Busca do Spotlight", "Aplicativos", "Arquivos", "Ações", "Área de transferência"};
 
 void send(Json::Object fields)
@@ -51,10 +54,10 @@ public:
 class Panel : public View {
     Window& host;
     Field* field;
-    Label *ghost, *status;
+    Label *ghost, *status, *shortcut;
     Label measure;
     struct Row { ThemeIcon* icon; Label *title, *detail; };
-    std::array<Row, page> rows;
+    std::array<Row, gridPage> rows;
     Json::Array results;
     int mode = 0, selected = 0, first = 0;
     int& generation;
@@ -63,7 +66,10 @@ class Panel : public View {
     std::string completion;
     double height = header, target = header, initial = header, wheel = 0;
     Animation expand, reveal;
-    double progress = 0;
+    Path outline;
+    double progress = 0, startProgress = 0, endProgress = 0;
+    int hovered = 0;
+    bool grid() const { return mode == 1 && field->text().empty(); }
     base::Timer debounce;
 
     template<class T> T* child(RectF frame)
@@ -84,31 +90,75 @@ class Panel : public View {
         return text;
     }
 
-    double buttonScale(int i) const
+    double split(int i) const
     {
-        double t = std::clamp((progress - i * .085) / .745, 0., 1.);
-        return 1 - std::pow(1 - t, 3) + .075 * std::sin(3.14159 * t);
+        double t = std::clamp((progress - (3-i)*.08) / .76, 0., 1.);
+        return t*t*(3-2*t);
     }
 
-    RectF button(int i) const
+    // Pinch the glass at four seams, then separate the rounded ends.
+    // Painting, shadow and compositor blur all use this same contour.
+    Path contour() const
     {
-        double scale = buttonScale(i);
-        return {pill + 35 + i*56 - 25*scale, header/2 - 25*scale, 50*scale, 50*scale};
+        Path path;
+        constexpr double r = header/2, k = .552285*r;
+        if (progress == 0) {
+            path.addRoundedRect({0,0,pill,height}, r,r);
+            return path;
+        }
+        auto edge = [&](int i, bool bottom) {
+            double x = center(i)-pitch/2, y = bottom ? header : 0;
+            double dir = bottom ? -1 : 1;
+            double t = split(i)/.75, depth = dir*r*t;
+            double dx = dir*pitch/2, tangent = dir*10*(1-t*t);
+            // Keep a horizontal tangent at the neck until it pinches off.
+            double shoulder = y+depth*.58;
+            path.lineTo(x-dx,y);
+            path.cubicTo(x-dx+dir*k,y,x-tangent,shoulder,x-tangent*.6,y+depth*.87);
+            path.cubicTo(x-tangent*.2,y+depth*1.043,x+tangent*.2,y+depth*1.043,x+tangent*.6,y+depth*.87);
+            path.cubicTo(x+tangent,shoulder,x+dx-dir*k,y,x+dx,y);
+        };
+        double left = 0;
+        int firstSeam = 0;
+        for (int i=0; i<=4; ++i) {
+            if (i<4 && split(i)<.75) continue;
+            double gap = i==4 ? 0 : 5*(split(i)-.75)/.25;
+            double right = i==4 ? pill : center(i)-pitch/2-gap;
+            path.moveTo(left+r,0);
+            for (int j=firstSeam; j<i; ++j) edge(j,false);
+            path.lineTo(right-r,0);
+            path.cubicTo(right-r+k,0,right,r-k,right,r);
+            path.cubicTo(right,r+k,right-r+k,header,right-r,header);
+            for (int j=i-1; j>=firstSeam; --j) edge(j,true);
+            path.lineTo(left+r,header);
+            path.cubicTo(left+r-k,header,left,r+k,left,r);
+            path.cubicTo(left,r-k,left+r-k,0,left+r,0);
+            path.close();
+            firstSeam = i+1;
+            left = right+2*gap;
+        }
+        return path;
     }
 
     void shape(double h)
     {
         height = h;
-        const double width = pill + (progress > 0 ? extra : 0);
-        host.resize({width, h});
-        Path path;
-        path.addRoundedRect({0, 0, pill, h}, header/2, header/2);
-        for (int i = 0; i < 4; ++i)
-            if (buttonScale(i) > .01) path.addEllipse(button(i));
-        host.setBodyShape(path);
-        host.setBackgroundBlur({0, 0, width, h}, 0);
-        host.setBackgroundBlurShape(path);
+        host.resize({pill, h});
+        outline = contour();
+        host.setBodyShape(outline);
+        host.setBackgroundBlur({0, 0, pill, h}, 0);
+        host.setBackgroundBlurShape(outline);
+        field->setGeometry({60,0,pill-85-(progress>0 ? 4*pitch : 0),header});
         requestPaint();
+    }
+
+    void morph(double to)
+    {
+        if (endProgress == to) return;
+        startProgress = progress;
+        endProgress = to;
+        reveal.setDuration(to ? 245ms : 155ms);
+        reveal.start();
     }
 
     void resizePanel(double h)
@@ -117,21 +167,31 @@ class Panel : public View {
         expand.stop();
         initial = height;
         target = h;
-        expand.start();
+        if (!progress) expand.start();
     }
 
     void refresh()
     {
         const int count = results.size();
-        first = std::clamp(first, std::max(0, selected - page + 1), selected);
+        const bool tiles = grid();
+        int capacity = tiles ? gridPage : page;
+        int stride = tiles ? columns : 1;
+        first = stride * std::clamp(first/stride, std::max(0, selected/stride - capacity/stride + 1), selected/stride);
         const Color ink = Color::rgb(Theme::current().darkMode ? 0xffffff : 0x18181c);
-        for (int i = 0; i < page; ++i) {
+        for (int i = 0; i < gridPage; ++i) {
             auto [icon, title, detail] = rows[i];
             int idx = first + i;
-            icon->setVisible(idx < count);
-            title->setVisible(idx < count);
-            detail->setVisible(idx < count);
-            if (idx >= count) continue;
+            bool show = i < capacity && idx < count;
+            icon->setVisible(show);
+            title->setVisible(show);
+            detail->setVisible(show && !tiles);
+            if (!show) continue;
+            double x = 10 + (i%columns)*cellWidth, y = header + 4 + (tiles ? i/columns*cellHeight : i*rowHeight);
+            icon->setGeometry(tiles ? RectF{x+34,y+8,56,56} : RectF{22,y+10,34,34});
+            icon->setSize(tiles ? 56 : 34);
+            title->setGeometry(tiles ? RectF{x+4,y+66,cellWidth-8,22} : RectF{68,y+4,pill-100,24});
+            title->setFontSize(tiles ? 13 : 16);
+            title->setTextAlignment(tiles ? Label::TextAlignment::Center : Label::TextAlignment::Left);
             const auto& r = results[idx];
             icon->setIconName(r["icon"].toString());
             if (icon->path(1).empty())
@@ -153,7 +213,8 @@ class Panel : public View {
         bool empty = !count && !pending && (mode || !field->text().empty());
         status->setVisible(empty);
         status->setText(mode == 4 && field->text().empty() ? "Abrir histórico do Cutefish ↵" : "Nenhum resultado");
-        if (!pending) resizePanel(header + (count || empty ? 12 + rowHeight * std::max(1, std::min(page, count)) : 0));
+        int lines = (std::min(capacity,count)+stride-1)/stride;
+        if (!pending) resizePanel(header + (count || empty ? 12 + (tiles && count ? cellHeight : rowHeight) * std::max(1,lines) : 0));
         requestPaint();
     }
 
@@ -165,6 +226,10 @@ class Panel : public View {
         selected = first = 0;
         results.clear();
         pending = mode || !field->text().empty();
+        hovered = 0;
+        shortcut->setVisible(false);
+        field->setPlaceholder(hints[mode]);
+        morph(0);
         if (pending) debounce.start(24ms);
         refresh();
     }
@@ -172,7 +237,6 @@ class Panel : public View {
     void switchMode(int next)
     {
         mode = next == mode ? 0 : next;
-        field->setPlaceholder(hints[mode]);
         field->setFocus();
         search();
     }
@@ -235,12 +299,21 @@ class Panel : public View {
         }
         switch (e.key) {
         case key::Escape: dismiss(); return true;
-        case key::Down: select(selected + 1); return true;
-        case key::Up: select(selected - 1); return true;
+        case key::BackSpace:
+            if (!mode || !field->text().empty()) return false;
+            switchMode(0); return true;
+        case key::PageDown: select(selected + (grid() ? gridPage : page)); return true;
+        case key::PageUp: select(selected - (grid() ? gridPage : page)); return true;
+        case key::Down: select(selected + (grid() ? columns : 1)); return true;
+        case key::Up: select(selected - (grid() ? columns : 1)); return true;
+        case key::Left:
+            if (!grid()) return false;
+            select(selected-1); return true;
         case key::Return: case key::KeypadEnter:
             if (!e.repeat) activate(ctrl);
             return true;
         case key::Tab: case key::Right:
+            if (grid()) { select(selected+1); return true; }
             if (completion.empty() || field->hasSelection() || field->cursorPosition() != field->text().size())
                 return false;
             field->setText(field->text() + completion);
@@ -251,19 +324,27 @@ class Panel : public View {
     }
 
     bool acceptsPointer() const override { return true; }
+    int buttonAt(double x, double y) const
+    {
+        if (!endProgress) return 0;
+        for (int i=0; i<4; ++i)
+            if (split(i)>.65 && std::hypot(x-center(i), y-header/2)<=header/2) return i+1;
+        return 0;
+    }
     void pointerPress(const PointerEvent& e) override
     {
         auto [x, y] = e.position;
         if (e.button != MouseButton::Left) return;
-        for (int i = 0; i < 4; ++i)
-            if (std::hypot(x - pill - 35 - 56*i, y - header/2) <= 25*buttonScale(i) && progress > 0) {
-                switchMode(i + 1);
-                return;
-            }
-        if (x >= pill) { dismiss(); return; }
+        if (int next = buttonAt(x,y)) { switchMode(next); return; }
+        if (mode && x<56 && y<header) { switchMode(0); return; }
         if (y < header) { field->setFocus(); host.startMove(); return; }
+        if (y<header+4) return;
         int i = int((y - header - 4) / rowHeight);
-        if (i < page && first + i < int(results.size())) {
+        if (grid()) {
+            if (x<10 || x>=pill-10) return;
+            i = int((y-header-4)/cellHeight)*columns + int((x-10)/cellWidth);
+        }
+        if (i < (grid() ? gridPage : page) && first + i < int(results.size())) {
             if (selected != first + i) select(first + i);
             activate(false);
         } else if (results.empty()) activate(false);
@@ -273,7 +354,7 @@ class Panel : public View {
     {
         wheel += e.deltaY;
         if (std::abs(wheel) >= 25) {
-            select(selected + int(wheel / 25));
+            select(selected + int(wheel / 25)*(grid() ? columns : 1));
             wheel = std::fmod(wheel, 25.);
         }
         return true;
@@ -284,20 +365,13 @@ class Panel : public View {
         const bool dark = Theme::current().darkMode;
         Color ink = Color::rgb(dark ? 0xffffff : 0x15171a);
         Color glass = Color::rgb(dark ? 0x222327 : 0xfafaff).withAlpha(host.backgroundGlassAvailable() ? .32 : .88);
-        auto surface = [&](RectF rect, double radius, bool active = false) {
-            p.fillRoundedRect(rect, radius, active ? Color::rgb(0x087df6) : glass);
-            p.strokeRoundedRect(rect, radius, Color{255,255,255,96});
-        };
-        surface({0, 0, pill, height}, header/2);
+        p.fillPath(outline,glass);
+        p.strokePath(outline,Color{255,255,255,96},1);
         Path lens;
         lens.addEllipse({21, 17, 17, 17});
         lens.moveTo(36, 32); lens.lineTo(42, 38);
-        p.strokePath(lens, ink.withAlpha(.64), 2.3);
-        for (int i = 0; i < 4; ++i) {
-            double scale = buttonScale(i);
-            if (scale <= .01) continue;
-            surface(button(i), 25*scale, mode == i + 1);
-            if (scale < .55) continue;
+        if (!mode) p.strokePath(lens, ink.withAlpha(.64), 2.3);
+        auto drawIcon = [&](int i, double x, double opacity) {
             Path glyph;
             if (!i) {
                 for (int j = 0; j < 4; ++j)
@@ -306,21 +380,32 @@ class Panel : public View {
                 glyph.addPolygon({{2,20},{2,5},{10,5},{13,8},{22,8},{22,20}});
                 glyph.moveTo(2,11); glyph.lineTo(22,11);
             } else if (i == 2) {
-                glyph.addPolygon({{14,1},{4,14},{11,14},{10,23},{20,10},{13,10}});
+                glyph.addPolygon({{12,1},{23,8},{12,15},{1,8}});
+                glyph.moveTo(1,15); glyph.lineTo(12,22); glyph.lineTo(23,15);
             } else {
                 glyph.addRoundedRect({4,4,16,18}, 3, 3);
                 glyph.addRoundedRect({8,1,8,6}, 2, 2);
                 glyph.moveTo(8,12); glyph.lineTo(16,12);
                 glyph.moveTo(8,16); glyph.lineTo(14,16);
             }
-            glyph.translate(pill + 23 + i*56, header/2 - 12);
-            p.strokePath(glyph, (mode == i + 1 ? Color::rgb(0xffffff) : ink)
-                .withAlpha(std::clamp((scale-.55)/.45, 0., 1.)), 1.8);
+            glyph.translate(x-12, header/2 - 12);
+            p.strokePath(glyph, ink.withAlpha(opacity), 1.8);
+        };
+        if (mode) drawIcon(mode-1,32,.75);
+        for (int i=0; i<4; ++i) {
+            if (split(i)==0) continue;
+            if (hovered==i+1)
+                p.fillRoundedRect({center(i)-26,2,52,52},26,ink.withAlpha(.07));
+            drawIcon(i,center(i),split(i)*.8);
         }
         if (height > header)
             p.drawHorizontalLine(18, header, pill - 36, ink.withAlpha(.14));
-        if (!results.empty())
-            p.fillRoundedRect({9, header + 4 + (selected-first)*rowHeight, pill-18, rowHeight}, 17, Color::rgb(0x087df6));
+        if (!results.empty()) {
+            int i = selected-first;
+            RectF selection = grid() ? RectF{12+i%columns*cellWidth,header+4+i/columns*cellHeight,cellWidth-4,cellHeight}
+                                     : RectF{9,header+4+i*rowHeight,pill-18,rowHeight};
+            p.fillRoundedRect(selection,17,Color::rgb(0x087df6));
+        }
     }
 
 public:
@@ -342,9 +427,15 @@ public:
         material.tintRed = material.tintGreen = material.tintBlue = Theme::current().darkMode ? .1 : .98;
         material.tintAlpha = .28;
         host.setBackgroundGlass(material);
-        reveal.setDuration(235ms);
         reveal.setEasing(Animation::Easing::Linear);
-        reveal.onUpdate = [this](double t) { progress = t; shape(height); };
+        reveal.onUpdate = [this](double t) {
+            progress = startProgress + (endProgress-startProgress)*t;
+            shape(height);
+            preview();
+        };
+        reveal.onFinished = [this] {
+            if (!progress && height!=target) expand.start();
+        };
         expand.setDuration(205ms);
         expand.setEasing(Animation::Easing::OutCubic);
         expand.onUpdate = [this](double t) { shape(std::round(initial + t*(target-initial))); };
@@ -362,12 +453,15 @@ public:
         field->onTextEdited = [this] { search(); };
         measure.setFontSize(26);
         ghost = label({},26);
+        shortcut = label({pill-4*pitch-71,0,64,header},13,550);
+        shortcut->setVisible(false);
         status = label({28,header,pill-56,54},16);
-        for (int i = 0; i < page; ++i) {
+        for (int i = 0; i < gridPage; ++i) {
             double y = header + 4 + i*rowHeight;
             rows[i] = {child<ThemeIcon>({22,y+10,34,34}), label({68,y+4,pill-100,24},16,550),
                        label({68,y+27,pill-100,19},13)};
             rows[i].detail->setElide(Label::Elide::Middle);
+            rows[i].title->setElide(Label::Elide::Right);
         }
         shape(header);
     }
@@ -394,9 +488,22 @@ public:
     }
 
     void lostFocus() { dismiss(); }
-    void motion()
+    void preview()
     {
-        if (visible && progress == 0 && !reveal.isRunning()) reveal.start();
+        auto point = host.pointerPosition();
+        int next = host.pointerInside() ? buttonAt(point.x,point.y) : 0;
+        if (next == hovered) return;
+        hovered = next;
+        field->setPlaceholder(hovered==4 ? "Histórico" : hints[hovered ? hovered : mode]);
+        shortcut->setVisible(hovered!=0);
+        if (hovered) shortcut->setText("Ctrl "+std::to_string(hovered));
+        requestPaint();
+    }
+    void motion(bool moved)
+    {
+        if (moved && visible && !mode && field->text().empty() && height==header && target==header)
+            morph(1);
+        preview();
     }
     bool isOpen() const { return visible; }
 };
@@ -416,8 +523,8 @@ int main(int argc, char** argv)
     bool firstOpen = true;
     Window::setPointerMovedHandler([](Window* w, PointF from, bool wasInside) {
         auto point = w->pointerPosition();
-        if (wasInside && w->pointerInside() && (point.x != from.x || point.y != from.y))
-            if (auto panel = dynamic_cast<Panel*>(w->contentView())) panel->motion();
+        if (auto panel = dynamic_cast<Panel*>(w->contentView()))
+            panel->motion(wasInside && w->pointerInside() && (point.x != from.x || point.y != from.y));
     });
     auto release = [&] {
         if (view && !view->isOpen()) {
@@ -469,6 +576,8 @@ int main(int argc, char** argv)
                           {"saved",frame.savePng((*msg)["path"].toString())}});
                 } else if (test && op == "move") {
                     TestInput::movePointer(*window, {(*msg)["x"].toDouble(), 25});
+                } else if (test && op == "click") {
+                    TestInput::click(*window, {(*msg)["x"].toDouble(), (*msg)["y"].toDouble()});
                 } else if (test && op == "key") {
                     TestInput::typeKey(*window, (*msg)["key"].toInt(), (*msg)["mods"].toInt());
                 } else view->receive(*msg);

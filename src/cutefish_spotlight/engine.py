@@ -101,7 +101,7 @@ class SpotlightEngine:
                 for app in sorted(
                     self._apps,
                     key=lambda a: (-frecency.get(f"app:{a.app_id}", 0.0), a.name.lower()),
-                )[:60]:
+                ):
                     results.append(self._app_to_result(app, 60.0 + frecency.get(f"app:{app.app_id}", 0.0)))
                 return results
             if mode == "files":

@@ -38,8 +38,12 @@ nesse ambiente de teste, então não está confirmado se alguma janela chega a a
 - **Abertura**: só a pílula, no alto da tela. Mova o ponteiro sobre ela para revelar os botões.
   Arraste pela lupa ou pelo campo vazio. A posição é lembrada entre aberturas na sessão.
   `Esc`, clique fora ou o mesmo atalho fecham a janela.
-- **Modos**: quatro botões circulares ao lado da pílula (Aplicativos, Arquivos, Ações, Área de
-  transferência), também em `Ctrl+1`…`Ctrl+4`; `Ctrl+0` volta para a busca geral.
+- **Modos**: os quatro botões se separam da extremidade direita sem aumentar a largura.
+  Passe sobre eles para ver o nome e o atalho (`Ctrl+1`…`Ctrl+4`): Aplicativos, Arquivos,
+  Ações e Área de transferência. `Ctrl+0`, clique no ícone do modo ou `Backspace` no
+  campo vazio volta à busca geral.
+- **Aplicativos**: grade de cinco colunas. Navegue com as setas, `Page Up`/`Page Down`
+  ou a roda do mouse. `Enter` abre o aplicativo selecionado. Digitar filtra em lista.
 - **Completar inline**: `Tab` ou `→` aceita a sugestão em cinza claro.
 - **Resultados em uma coluna**: ↑/↓ ou roda do mouse, `Enter` abre, `Ctrl+Enter` mostra o arquivo
   na pasta, ações destrutivas pedem um segundo `Enter`.
@@ -48,7 +52,7 @@ nesse ambiente de teste, então não está confirmado se alguma janela chega a a
 ## Instalar
 
 ```bash
-sudo apt install ./cutefish-spotlight_3.1.0_amd64.deb
+sudo apt install ./cutefish-spotlight_3.2.0_amd64.deb
 ```
 
 O atalho **Super+Space** (ou **Alt+Space**, se o primeiro já estiver em uso) é registrado quando a
