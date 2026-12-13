@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -11,7 +13,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from .config import CLIPBOARD_DB_FILE, SpotlightConfig
+from .config import CLIPBOARD_DB_FILE, SpotlightConfig, xdg_data_home
 
 
 @dataclass
@@ -22,6 +24,48 @@ class ClipboardEntry:
     content_hash: str
     created_at: float
     char_count: int
+
+
+def cutefish_history(query: str, limit: int) -> list[ClipboardEntry]:
+    """Read the compositor's text entries in place, without mirroring the history."""
+    folder = xdg_data_home() / "cutefish/clipboard-history"
+    try:
+        data = json.loads((folder / "index.json").read_text(encoding="utf-8"))
+    except (ValueError, OSError):
+        return []
+    entries = []
+    for item in data if isinstance(data, list) else []:
+        if not isinstance(item, dict) or item.get("kind") != 0:
+            continue
+        key = str(item.get("key", ""))
+        if not re.fullmatch("[0-9a-fA-F]{64}", key):
+            continue
+        if query.casefold() not in str(item.get("text", "")).casefold():
+            continue
+        # index.json truncates at 8192 UTF-16 units. Use the original MIME body.
+        try:
+            with (folder / key).open("rb") as f:
+                while mime := f.readline(256):
+                    size = int(f.readline(20))
+                    if not 0 <= size <= 100_000 or mime.strip() not in (
+                        b"text/plain", b"text/plain;charset=utf-8", b"UTF8_STRING", b"STRING", b"TEXT"
+                    ):
+                        if size < 0:
+                            break
+                        f.seek(size, 1)
+                        continue
+                    raw = f.read(size)
+                    if len(raw) != size:
+                        break
+                    text = raw.decode("latin1" if mime.strip() == b"STRING" else "utf8")
+                    preview = " ".join(text.splitlines())[:140]
+                    entries.append(ClipboardEntry(len(entries), text, preview, key, 0, len(text)))
+                    break
+        except (OSError, ValueError, OverflowError):
+            continue
+        if len(entries) >= limit:
+            break
+    return entries
 
 
 def read_system_clipboard() -> str | None:
@@ -131,6 +175,10 @@ class ClipboardStore:
         if not self.config.enable_clipboard_history:
             return []
         q = query.strip()
+        if self.db_path == CLIPBOARD_DB_FILE:
+            native = cutefish_history(q, limit)
+            if native:
+                return native
         try:
             with self._connect() as conn:
                 if q:

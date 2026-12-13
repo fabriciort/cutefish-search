@@ -29,7 +29,6 @@ def send_ipc_message(sock_path: Path, payload: dict[str, Any], timeout: float = 
             client.settimeout(timeout)
             client.connect(str(sock_path))
             client.sendall((json.dumps(payload) + "\n").encode("utf-8"))
-            client.shutdown(socket.SHUT_WR)
             chunks: list[bytes] = []
             while True:
                 data = client.recv(8192)

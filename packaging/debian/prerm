@@ -2,6 +2,15 @@
 set -e
 
 if [ "$1" = "remove" ] || [ "$1" = "deconfigure" ]; then
+    # The shortcut lives in the user's compositor configuration: without this,
+    # Super+Space would keep pointing to a command that no longer exists.
+    if [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != "root" ]; then
+        USER_UID=$(id -u "$SUDO_USER" 2>/dev/null || true)
+        if [ -n "$USER_UID" ] && [ -d "/run/user/$USER_UID" ]; then
+            su - "$SUDO_USER" -c "XDG_RUNTIME_DIR=/run/user/$USER_UID cutefish-spotlight --unbind" >/dev/null 2>&1 || true
+            pkill -u "$SUDO_USER" -f "cutefish-spotlight --background" >/dev/null 2>&1 || true
+        fi
+    fi
     if command -v systemctl >/dev/null 2>&1; then
         systemctl --global disable cutefish-spotlightd.service >/dev/null 2>&1 || true
     fi

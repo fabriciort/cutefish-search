@@ -15,12 +15,7 @@ from cutefish_spotlight.apps import _parse_desktop_file, _discover_reef_bundles
 from cutefish_spotlight.calculator import evaluate_conversion, evaluate_math
 from cutefish_spotlight.clipboard_store import ClipboardStore
 from cutefish_spotlight.config import SpotlightConfig, UsageStateStore
-from cutefish_spotlight.cutefish_wayland import (
-    CutefishGlassPreset,
-    CutefishWaylandBridge,
-    WlArgument,
-    to_wl_fixed,
-)
+from cutefish_spotlight.controller import row
 from cutefish_spotlight.dictionary import is_direct_url, parse_define_query
 from cutefish_spotlight.engine import SpotlightEngine, fuzzy_score
 from cutefish_spotlight.indexer import FileIndexStore
@@ -129,6 +124,7 @@ class TestIndexerAndSearch(unittest.TestCase):
 
             app_res = eng.search("fire", mode="apps")
             self.assertEqual(app_res[0].title, "Firefox Web Browser")
+            self.assertEqual(row(app_res[0], "fire")["suffix"], "fox Web Browser")
 
             clip_res = eng.search("cutefish-spotlight", mode="clipboard")
             self.assertEqual(len(clip_res), 1)
@@ -154,25 +150,6 @@ class TestIpcAndParsing(unittest.TestCase):
                 self.assertEqual(resp, {"ok": True, "echo": "toggle"})
             finally:
                 srv.stop()
-
-    def test_cutefish_liquid_glass_protocol_helpers(self) -> None:
-        import ctypes
-        self.assertEqual(to_wl_fixed(1.0), 256)
-        self.assertEqual(to_wl_fixed(6.0), 1536)
-        self.assertEqual(to_wl_fixed(0.03), 8)
-        self.assertEqual(ctypes.sizeof(WlArgument), ctypes.sizeof(ctypes.c_void_p))
-
-        dark = CutefishGlassPreset.for_theme(True)
-        light = CutefishGlassPreset.for_theme(False)
-        self.assertEqual(dark.blur_sigma, 8.0)
-        self.assertEqual(dark.displacement, 22.0)
-        self.assertLess(dark.tint_red, 0.2)
-        self.assertGreater(light.tint_red, 0.9)
-
-        # Safe no-op when not connected to a Wayland display
-        bridge = CutefishWaylandBridge()
-        self.assertFalse(bridge.connect(0))
-        self.assertFalse(bridge.apply_surface_effect(0, 0, 0, 760, 500, 18))
 
 
 if __name__ == "__main__":

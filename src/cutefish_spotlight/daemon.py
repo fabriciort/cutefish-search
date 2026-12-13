@@ -9,7 +9,7 @@ import threading
 import time
 from typing import Any
 
-from .clipboard_store import ClipboardStore, read_system_clipboard
+from .clipboard_store import ClipboardStore
 from .config import SpotlightConfig
 from .indexer import FileIndexStore, LinuxInotifyWatcher
 from .ipc import UnixIpcServer, daemon_socket_path
@@ -23,7 +23,6 @@ class SpotlightDaemon:
         self.watcher = LinuxInotifyWatcher(self.index_store)
         self._stop = threading.Event()
         self._reindex_lock = threading.Lock()
-        self._last_clip: str | None = None
         self._ipc = UnixIpcServer(daemon_socket_path(), self._handle_ipc)
 
     def _handle_ipc(self, req: dict[str, Any]) -> dict[str, Any]:
@@ -37,7 +36,6 @@ class SpotlightDaemon:
             return {"ok": True, "started": True}
         if cmd == "clear_clipboard":
             self.clipboard_store.clear()
-            self._last_clip = None
             return {"ok": True}
         return {"ok": False, "error": f"Unknown command: {cmd}"}
 
@@ -51,15 +49,6 @@ class SpotlightDaemon:
         finally:
             self._reindex_lock.release()
 
-    def _clipboard_loop(self) -> None:
-        while not self._stop.is_set():
-            if self.config.enable_clipboard_history:
-                text = read_system_clipboard()
-                if text and text != self._last_clip:
-                    self._last_clip = text
-                    self.clipboard_store.add_text(text)
-            self._stop.wait(1.2)
-
     def _periodic_reindex_loop(self) -> None:
         # Initial index right after startup
         self._run_reindex()
@@ -71,7 +60,6 @@ class SpotlightDaemon:
         self._ipc.start()
         self.watcher.start()
         threading.Thread(target=self._periodic_reindex_loop, name="spotlight-indexer", daemon=True).start()
-        threading.Thread(target=self._clipboard_loop, name="spotlight-clipboard", daemon=True).start()
 
         def _on_signal(_signum: int, _frame: Any) -> None:
             self._stop.set()

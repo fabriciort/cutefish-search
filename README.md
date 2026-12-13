@@ -1,47 +1,113 @@
 # Cutefish Spotlight (`cutefish-spotlight`)
 
-Adaptação nativa para **Debian 13 (Trixie)** e **CutefishOS 1.0 (Wayland / X11)** inspirada na arquitetura e experiência do **Spotlight do macOS 26**, construída a partir da análise do `Spotlight.app` com o **REA (Reverse Engineer Anything)**.
+Busca flutuante para **Debian 13 (Trixie)** e **CutefishOS 1.0 (Wayland)**, com o visual e o
+comportamento do Spotlight do macOS 26. A janela é um executável nativo em **C++20 sobre o
+`cutefish-toolkit` (Skia)**. Não usa PyQt nem Qt.
 
-## Mapeamento Arquitetural (macOS → Debian 13 / CutefishOS 1.0)
+## Por que o `Spotlight.app` não roda pelo Reef
 
-| Subsistema no macOS (`Spotlight.app`) | Equivalente nativo neste pacote `.deb` |
+O `reef --list-missing=json` do próprio `cutefish-reef` sobre o bundle 181.4.6, executado em um
+Debian 13 amd64:
+
+| Medida | Valor |
 |---|---|
-| `SpotlightServices` + `mds`/`mdworker` | `cutefish-spotlightd` (`systemd --user`) com índice **SQLite FTS5**, monitoramento em tempo real via **`inotify` do kernel Linux** (`libc.so.6`), arquivos recentes XDG (`recently-used.xbel`) e fallback `plocate` |
-| `SpotlightUIServices` / `SearchUI` / `SwiftUI` | `cutefish-spotlight` — overlay flutuante em **PyQt6** com **Liquid Glass nativo do Cutefish 1.0** via protocolo Wayland **`cutefish_surface_blur_v1`** (`set` + `set_glass` + `set_glass_material` + `set_glass_tint`) e **`cutefish_window_hints_v1`** (`set_skip_taskbar`, `set_level=above_dock`, `set_resize_anchor=center`), além de 5 modos (`Tudo`, `Apps` em Lista/Grade, `Arquivos`, `Ações`, `Clipboard`) e pré-visualização |
-| `LaunchServices` / `IconServices` | Descoberta de aplicativos FreeDesktop `.desktop` (sistema, usuário, **Flatpak**, **Snap**) **+ apps macOS instalados via Reef** (`~/Applications`, `/Applications`, `/opt/reef/Applications`) |
-| `QuickLook` | Pré-visualização integrada de imagens, trechos de texto/código, metadados de arquivo, detalhes de aplicativo e cartões grandes de cálculos/conversões |
-| `AppIntents` / `WorkflowUICore` | Ações do sistema (Bloquear, Suspender, Reiniciar, Desligar, Screenshot, Terminal, Configurações, Mudo PipeWire/PulseAudio, Esvaziar Lixeira, Reindexar) + *Quick Keys* customizadas em `~/.config/cutefish-spotlight/actions.json` |
-| Clipboard Search (`pboard`) | Histórico pesquisável da área de transferência via `wl-paste` (Wayland), `xclip`/`xsel` (X11) e `QClipboard` |
-| `Carbon` Hotkey (`⌘Space`) + `spotlight://` | IPC instantâneo via Unix socket (`cutefish-spotlight --toggle` em <20 ms) + handler `x-scheme-handler/spotlight` |
+| Bibliotecas ausentes | 34 (29 só no executável principal) |
+| Símbolos fortes não resolvidos | 805 (706 só no executável principal) |
+| Símbolos de `SpotlightUIShared` | 299 |
+| Outros frameworks privados ausentes | `Spotlight`, `SpotlightServices`, `SpotlightUIServices`, `SearchFoundation`, `SearchUI`, `CoreParsec`, `BiomeStreams`, `BiomeLibrary`, `WorkflowUICore`, `WorkflowUIServices`, `ToolKit`, `IconServices`, `SiriFoundation` |
 
-## Instalação no CutefishOS 1.0 / Debian 13 (Trixie)
+Pelos nomes das bibliotecas, boa parte desses símbolos é a própria interface e o motor de
+consulta. Ao iniciar o bundle pelo Reef, com e sem `--stub-missing`, o processo fica parado em
+`epoll_wait` por 5 segundos, sem escrever nada no log. A captura de tela não estava disponível
+nesse ambiente de teste, então não está confirmado se alguma janela chega a aparecer.
 
-Copie o arquivo `dist/cutefish-spotlight_2.0.0_all.deb` para sua máquina Linux e instale com `apt` (para resolver automaticamente `python3-pyqt6`, `xdg-utils`, `wl-clipboard`, `plocate`, etc.):
+## O que cada parte faz
+
+| Papel no macOS | Neste pacote |
+|---|---|
+| Janela, campos e lista (AppKit, SwiftUI, SearchUI) | `src/overlay.cpp` → `/usr/lib/cutefish-spotlight/overlay` |
+| `mds` / `mdworker` | `cutefish-spotlightd` (`systemd --user`): índice SQLite FTS5, `inotify`, `plocate` |
+| LaunchServices | Aplicativos `.desktop` (XDG, Flatpak, Snap) e pacotes `.app` do Reef |
+| Atalho global (Carbon) | Serviço `org.cutefish.Shortcuts1` do `cutefish-compositor` |
+| Histórico de clipboard | Histórico do próprio `cutefish-compositor`, lido no lugar |
+
+- **Efeito de vidro**: `cutefish_surface_blur_v1` (`set`, `set_shape`, `set_glass`,
+  `set_glass_material`, `set_glass_tint`) com o formato da pílula e dos quatro botões.
+- **Janela flutuante**: `cutefish_window_hints_v1` (`set_skip_taskbar`, `set_level`,
+  `set_resize_anchor`, `set_body_shape`).
+- **Abertura**: só a pílula, no alto da tela. Mova o ponteiro sobre ela para revelar os botões.
+  Arraste pela lupa ou pelo campo vazio. A posição é lembrada entre aberturas na sessão.
+  `Esc`, clique fora ou o mesmo atalho fecham a janela.
+- **Modos**: quatro botões circulares ao lado da pílula (Aplicativos, Arquivos, Ações, Área de
+  transferência), também em `Ctrl+1`…`Ctrl+4`; `Ctrl+0` volta para a busca geral.
+- **Completar inline**: `Tab` ou `→` aceita a sugestão em cinza claro.
+- **Resultados em uma coluna**: ↑/↓ ou roda do mouse, `Enter` abre, `Ctrl+Enter` mostra o arquivo
+  na pasta, ações destrutivas pedem um segundo `Enter`.
+- **Calculadora e conversor**: `Enter` copia o resultado.
+
+## Instalar
 
 ```bash
-sudo apt update
-sudo apt install ./cutefish-spotlight_2.0.0_all.deb
+sudo apt install ./cutefish-spotlight_3.1.0_amd64.deb
 ```
 
-### Atalho Global (`Super+Space` ou `Alt+Space`) no CutefishOS 1.0
-Como o Cutefish 1.0 usa compositor Wayland (`cutefish-compositor`), configure o atalho global em **Configurações → Teclado → Atalhos** apontando para:
+O atalho **Super+Space** (ou **Alt+Space**, se o primeiro já estiver em uso) é registrado quando a
+sessão começa. Para usar já na sessão atual, encerre a versão anterior, se ainda estiver aberta, e rode:
 
 ```bash
+cutefish-spotlight --bind
 cutefish-spotlight --toggle
 ```
 
-### Comandos úteis
+Se preferir configurar o atalho manualmente, use `/usr/bin/cutefish-spotlight --toggle`.
+No modo **Command** do Cutefish, o compositor troca Alt esquerdo e Super esquerdo em
+teclados de PC. Nesse caso, o `Meta+Space` registrado corresponde a **Alt esquerdo+Espaço**.
+Para usar a tecla física Super, edite o atalho Spotlight nas configurações do teclado
+e pressione a combinação desejada.
+O comando inicia o processo residente se necessário e libera o terminal. `--background`
+é para o autostart. O log da inicialização pelo atalho fica em `$XDG_RUNTIME_DIR/cutefish-spotlight-ui.log`.
+
+### Comandos
+
 ```bash
-cutefish-spotlight --toggle                  # Abre/fecha instantaneamente via socket
-cutefish-spotlight --status                  # Mostra status do daemon, UI e total de arquivos indexados
-cutefish-spotlight --reindex                 # Força reindexação imediata
-xdg-open "spotlight://search?q=pdf&mode=files"  # Invocação via URI spotlight://
+cutefish-spotlight --toggle      # abre ou fecha
+cutefish-spotlight --close       # fecha sem reabrir
+cutefish-spotlight --reset-position  # reabre no alto da tela principal
+cutefish-spotlight --bind        # registra o atalho no compositor
+cutefish-spotlight --unbind      # remove o atalho
+cutefish-spotlight --status      # estado do índice
+cutefish-spotlight --reindex     # reindexa agora
 ```
 
-### Atalhos dentro da janela do Spotlight
-- `Ctrl+0`: Tudo | `Ctrl+1`: Apps (com botão Lista/Grade) | `Ctrl+2`: Arquivos | `Ctrl+3`: Ações | `Ctrl+4`: Clipboard
-- `Enter`: Abrir / Executar / Copiar resultado
-- `Ctrl+Enter`: Mostrar pasta no gerenciador de arquivos
-- `Alt+↑` / `Alt+↓`: Navegar pelo histórico de buscas
-- `Ctrl+,`: Abrir Preferências e Privacidade
-- `Esc`: Limpar busca ou fechar janela
+### Compilar o executável
+
+No Debian 13, com `cutefish-toolkit` e `cmake` instalados:
+
+```bash
+cmake -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build
+python3 build_deb.py
+```
+
+### Testes
+
+```bash
+python3 -m unittest discover -s tests
+```
+
+Os testes de `inotify` e do executável só rodam no Linux; para o segundo, defina
+`SPOTLIGHT_OVERLAY` com o caminho do executável.
+
+## Limitações
+
+- O Wayland informa o movimento do cursor sobre a janela, não sobre todo o desktop.
+  A posição volta ao padrão quando o processo residente reinicia.
+- Na fatia x86_64 do Spotlight 181.4.6, `heightCollapsed` (0x100093360) seleciona
+  56 ou 52 pontos conforme `isSpotlightPlusEnabled`. `mouseDragged:` (0x1000132c6)
+  chama `saveWindowPosition`, e `setLastWindowPosition:` (0x100015c46) grava
+  `lastWindowPosition` em `NSUserDefaults`. A implementação Linux usa a restauração
+  de janelas do compositor. As curvas de animação foram ajustadas por aproximação.
+
+- O pacote é `amd64` e depende das bibliotecas do `cutefish-toolkit` 1.0.
+- O histórico da área de transferência é o do Cutefish. Em sessões sem esse histórico, o modo
+  Área de transferência fica vazio.
+- A indexação de conteúdo lê apenas arquivos de texto de até 256 kB.

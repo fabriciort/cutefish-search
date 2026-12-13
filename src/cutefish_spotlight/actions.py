@@ -49,8 +49,8 @@ def get_actions() -> list[ActionItem]:
         ),
         ActionItem(
             action_id="action:clear_clipboard",
-            name="Limpar Histórico da Área de Transferência",
-            description="Apaga todos os itens salvos no Clipboard do Spotlight",
+            name="Limpar histórico antigo do Spotlight",
+            description="Apaga o banco local anterior à versão 3. O Cutefish gerencia o histórico atual.",
             keywords=["clipboard", "limpar", "clear", "transferencia", "privacidade"],
             icon="edit-clear",
             internal="clear_clipboard",

@@ -13,6 +13,7 @@ if [ "$1" = "configure" ]; then
     fi
     if [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != "root" ]; then
         pkill -u "$SUDO_USER" -f "cutefish_spotlight.ui --background" >/dev/null 2>&1 || true
+        pkill -u "$SUDO_USER" -f "cutefish-spotlight --background" >/dev/null 2>&1 || true
         USER_UID=$(id -u "$SUDO_USER" 2>/dev/null || true)
         if [ -n "$USER_UID" ] && [ -d "/run/user/$USER_UID" ] && command -v systemctl >/dev/null 2>&1; then
             su - "$SUDO_USER" -c "XDG_RUNTIME_DIR=/run/user/$USER_UID systemctl --user daemon-reload && XDG_RUNTIME_DIR=/run/user/$USER_UID systemctl --user restart cutefish-spotlightd.service" >/dev/null 2>&1 || true
@@ -21,8 +22,8 @@ if [ "$1" = "configure" ]; then
     echo ""
     echo "Cutefish Spotlight instalado com sucesso!"
     echo "  • Para abrir/alternar instantaneamente: cutefish-spotlight --toggle"
-    echo "  • No CutefishOS 1.0, associe o atalho Super+Space (ou Alt+Space) ao comando:"
-    echo "      cutefish-spotlight --toggle"
+    echo "  • O atalho Super+Space (ou Alt+Space) é registrado ao iniciar a sessão"
+    echo "    (cutefish-spotlight --background). Reabra a sessão para usá-lo."
     echo "  • Para checar o índice: cutefish-spotlight --status"
     echo ""
 fi

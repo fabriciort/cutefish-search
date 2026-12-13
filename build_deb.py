@@ -16,8 +16,8 @@ SRC_PKG = ROOT / "src" / "cutefish_spotlight"
 PACKAGING = ROOT / "packaging"
 DIST_DIR = ROOT / "dist"
 PACKAGE_NAME = "cutefish-spotlight"
-VERSION = "2.0.0"
-ARCH = "all"
+VERSION = "3.1.0"
+ARCH = "amd64"
 
 
 def _add_bytes_to_tar(tf: tarfile.TarFile, arcname: str, data: bytes, mode: int, mtime: int) -> None:
@@ -71,6 +71,10 @@ def build_deb() -> Path:
 
     # Collect payload files: (install_rel_path, bytes, mode)
     payload: list[tuple[str, bytes, int]] = []
+    overlay = (ROOT / "build/overlay").read_bytes()
+    if overlay[:6] != b"\x7fELF\x02\x01" or overlay[18:20] != b"\x3e\x00":
+        raise ValueError("Compile build/overlay para Linux amd64 antes de empacotar")
+    payload.append(("usr/lib/cutefish-spotlight/overlay", overlay, 0o755))
 
     # 1. Python package -> usr/lib/python3/dist-packages/cutefish_spotlight/
     for py_file in sorted(SRC_PKG.rglob("*.py")):
