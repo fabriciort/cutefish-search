@@ -27,7 +27,9 @@ def row(result, text):
                 "file": "text-x-generic", "folder": "folder"}.get(result.kind, "application-x-executable")
     data = dict(title=title, detail=result.subtitle, icon=result.icon, suffix=suffix, fallback=fallback,
                 confirm=result.item_id in {"action:shutdown", "action:reboot", "action:empty_trash", "action:clear_clipboard"})
-    if result.kind == "action":
+    if result.kind == "app":
+        data["path"] = result.payload["app"]["desktop_path"]
+    elif result.kind == "action":
         data["action"] = True
         data["alias"] = result.payload["alias"]
         data["compose"] = result.item_id == "action:mail"
@@ -82,7 +84,8 @@ def mail_uri(address, subject, body):
 
 
 def run_overlay():
-    from .engine import SpotlightEngine
+    from .apps import browse_sections
+    from .engine import SpotlightEngine, contextual_filters
     from .config import CONFIG_FILE
 
     engine = SpotlightEngine()
@@ -111,11 +114,19 @@ def run_overlay():
                     if time.monotonic() - refreshed > 30:
                         engine.refresh_catalogs()
                         refreshed = time.monotonic()
-                    results = engine.search(text, MODES[msg["mode"]])
+                    source = msg.get("filter") or MODES[msg["mode"]]
+                    results = engine.search(text, source)
                 except Exception as exc:
                     print(f"Pesquisa: {exc}", file=sys.stderr)
                     results = []
-                deliver(dict(op="results", id=last_id, rows=[row(r, text) for r in results]))
+                response = dict(op="results", id=last_id, rows=[row(r, text) for r in results])
+                if not text and msg["mode"] == 1:
+                    response["sections"] = browse_sections(results)
+                elif text and not msg.get("filter"):
+                    has_scope = text.lower().startswith(("kind:", "tipo:", "nome:", "name:", "title:", "título:"))
+                    response["filters"] = [] if has_scope or msg["mode"] else contextual_filters(results)
+                    response["answer"] = bool(results and results[0].kind in ("calc", "conversion"))
+                deliver(response)
             elif op in ("assign", "compose") and last_id == msg["id"] and 0 <= msg["index"] < len(results):
                 item = results[msg["index"]]
                 error = ""
@@ -136,6 +147,8 @@ def run_overlay():
                 deliver({**msg, **preview(results[msg["index"]])})
             elif op == "activate" and last_id == msg["id"] and 0 <= msg["index"] < len(results):
                 ok, message = engine.activate(results[msg["index"]], msg["secondary"])
+                if ok and not msg["secondary"]:
+                    engine.remember_choice(text, results[msg["index"]])
                 if message == "INTERNAL:open_settings":
                     if not CONFIG_FILE.exists():
                         engine.config.save()

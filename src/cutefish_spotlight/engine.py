@@ -28,6 +28,30 @@ FILTERS = {
     "apps": ("Aplicativos", "", ("app", "application", "applications", "aplicativos")),
 }
 
+SOURCES = {"all": "Tudo", "apps": "Aplicativos", "files": "Arquivos", "actions": "Ações",
+           "clipboard": "Histórico", "settings": "Ajustes"}
+
+
+def contextual_filters(results):
+    """Order filters by the best matching result, keeping the first occurrence."""
+    keys = ["all"]
+    for r in results:
+        if r.kind == "app":
+            if r.payload["app"]["is_settings"]:
+                keys.append("settings")
+            keys.append("apps")
+        elif r.kind in ("file", "folder"):
+            mime = r.payload.get("mime", "")
+            for key, (_, pattern, _) in FILTERS.items():
+                if pattern and (mime.startswith(pattern[:-1]) if pattern.endswith("%") else mime == pattern):
+                    keys.append(key)
+                    break
+            keys.append("files")
+        elif r.kind in ("action", "clipboard"):
+            keys.append("actions" if r.kind == "action" else "clipboard")
+    return [dict(key=k, title=SOURCES[k] if k in SOURCES else FILTERS[k][0])
+            for k in dict.fromkeys(keys)][:6]
+
 
 @dataclass
 class SearchResult:
@@ -90,6 +114,8 @@ class SpotlightEngine:
         self.usage_store = usage_store or UsageStateStore()
         self._apps: list[AppEntry] = []
         self.quick_keys = self.usage_store.quick_keys()
+        self._choices: dict[str, str] = {}
+        self._recent_types: list[str] = []
         self._actions: list[ActionItem] = []
         self.refresh_catalogs()
 
@@ -100,11 +126,34 @@ class SpotlightEngine:
     def get_all_apps(self) -> list[AppEntry]:
         return list(self._apps)
 
+    def remember_choice(self, query: str, result: SearchResult) -> None:
+        if result.kind == "file" and result.payload.get("mime"):
+            mime = result.payload["mime"]
+            self._recent_types = [mime] + [m for m in self._recent_types if m != mime][:2]
+        # Session-only, exact query matches. Never learn clipboard content or actions.
+        key = query.strip().casefold()
+        if key and result.kind in ("app", "file", "folder"):
+            self._choices.pop(key, None)
+            self._choices[key] = result.item_id
+            if len(self._choices) > 100:
+                del self._choices[next(iter(self._choices))]
+
     def search(self, query: str, mode: str = "all") -> list[SearchResult]:
         q = query.strip()
         mode = (mode or "all").lower()
-        frecency = self.usage_store.get_frecency_scores()
+        frecency = self.usage_store.get_frecency_scores(contextual=mode in ("all", "apps", "settings"))
+        if self._recent_types and mode in ("all", "apps"):
+            for app in self._apps:
+                for rank, mime in enumerate(self._recent_types):
+                    if mime in app.mime_types:
+                        key = f"app:{app.app_id}"
+                        frecency[key] = frecency.get(key, 0) + (3-rank)*2
+                        break
         results: list[SearchResult] = []
+        if mode in FILTERS and mode != "apps":
+            return [self._file_to_result(f, 90) for f in
+                    self.index_store.search(q, limit=35, mime_pattern=FILTERS[mode][1])]
+        preferred = self._choices.get(q.casefold())
         if mode in ("all", "actions"):
             alias, _, argument = q.partition(" ")
             for act in self._actions:
@@ -272,9 +321,11 @@ class SpotlightEngine:
                 )
 
         # 2. Applications (XDG, Flatpak, Snap, Reef)
-        if mode in ("all", "apps"):
+        if mode in ("all", "apps", "settings"):
             app_hits: list[SearchResult] = []
             for app in self._apps:
+                if mode == "settings" and not app.is_settings:
+                    continue
                 s = max(
                     fuzzy_score(q, app.name) * 1.15,
                     fuzzy_score(q, app.generic_name) * 0.85,
@@ -283,9 +334,9 @@ class SpotlightEngine:
                 )
                 if s >= 35.0:
                     boost = frecency.get(f"app:{app.app_id}", 0.0)
-                    app_hits.append(self._app_to_result(app, s + boost))
+                    app_hits.append(self._app_to_result(app, s + boost + (25 if preferred == f"app:{app.app_id}" else 0)))
             app_hits.sort(key=lambda r: -r.score)
-            limit = 40 if mode == "apps" else self.config.max_results_per_category
+            limit = 40 if mode in ("apps", "settings") else self.config.max_results_per_category
             results.extend(app_hits[:limit])
 
         # 3. Actions & Quick Keys
@@ -310,7 +361,7 @@ class SpotlightEngine:
             for f in self.index_store.search(q, limit=file_limit):
                 base_score = max(fuzzy_score(q, f.name), 48.0 if f.snippet else 42.0)
                 boost = frecency.get(f"file:{f.path}", 0.0)
-                results.append(self._file_to_result(f, base_score + boost))
+                results.append(self._file_to_result(f, base_score + boost + (25 if preferred == f"file:{f.path}" else 0)))
 
         # 5. Clipboard History
         if mode in ("all", "clipboard"):
@@ -337,7 +388,7 @@ class SpotlightEngine:
 
         # Promote Top Hit in "all" mode
         if mode == "all" and results:
-            results.sort(key=lambda r: -r.score)
+            results.sort(key=lambda r: (r.kind not in ("calc", "conversion"), -r.score))
             if results[0].kind not in ("web",):
                 results[0].category = "Melhor Resultado"
 
@@ -345,15 +396,16 @@ class SpotlightEngine:
 
     def activate(self, result: SearchResult, secondary: bool = False) -> tuple[bool, str]:
         """Executes the selected search result (open app/file, run action, copy calc/clipboard)."""
-        self.usage_store.record_use(result.item_id, result.category)
-
         if result.kind == "app":
             app = AppEntry(**result.payload["app"])
             if secondary:
                 return self._open_path(str(Path(app.desktop_path).parent))
             ok = launch_application(app)
+            if ok:
+                self.usage_store.record_use(result.item_id, result.category)
             return ok, f"Abrindo {app.name}…" if ok else f"Não foi possível abrir {app.name}"
 
+        self.usage_store.record_use(result.item_id, result.category)
         if result.kind in ("file", "folder"):
             path = result.payload["path"]
             if secondary:
@@ -420,13 +472,20 @@ class SpotlightEngine:
     def _file_to_result(self, f, score: float) -> SearchResult:
         home = str(Path.home())
         pretty_parent = f.parent_dir.replace(home, "~", 1) if f.parent_dir.startswith(home) else f.parent_dir
-        subtitle = f"{pretty_parent}" + (f"  •  {f.snippet}" if f.snippet else "")
+        family = (f.mime or "").partition("/")[0]
+        icon = "text-x-generic"
+        if family in ("audio", "video", "image"):
+            icon = f"{family}-x-generic"
+        elif f.mime == "application/pdf":
+            icon = "application-pdf"
+        location = "Pasta pessoal" if pretty_parent == "~" else pretty_parent
+        subtitle = location + (f"  •  {f.snippet}" if f.snippet else "")
         return SearchResult(
             item_id=f"file:{f.path}",
             category="Pastas" if f.is_dir else "Arquivos",
             title=f.name,
             subtitle=subtitle,
-            icon="folder" if f.is_dir else "text-x-generic",
+            icon="folder" if f.is_dir else icon,
             score=score,
             kind="folder" if f.is_dir else "file",
             payload={

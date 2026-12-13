@@ -13,6 +13,37 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 
+APP_SECTIONS = (
+    ("Produtividade", {"Office", "Calendar", "Database", "TextEditor", "ProjectManagement"}),
+    ("Criatividade", {"Graphics", "Photography", "AudioVideoEditing", "Publishing"}),
+    ("Informação e leitura", {"News", "Viewer", "Literature", "Dictionary"}),
+    ("Comunicação", {"Email", "InstantMessaging", "Chat", "Telephony", "VideoConference"}),
+    ("Internet", {"Network", "WebBrowser", "FileTransfer"}),
+    ("Música e vídeo", {"AudioVideo", "Audio", "Video", "Player"}),
+    ("Desenvolvimento", {"Development", "IDE", "Debugger"}),
+    ("Educação", {"Education", "Science"}),
+    ("Jogos", {"Game"}),
+    ("Sistema", {"System", "Settings", "Monitor"}),
+    ("Utilitários", {"Utility", "Accessories"}),
+)
+
+
+def browse_sections(results):
+    """Return indices into the original, usage-ranked catalog, not duplicate apps."""
+    buckets = {}
+    for index, result in enumerate(results):
+        categories = result.payload["app"]["categories"]
+        section = next((name for name, tags in APP_SECTIONS if not tags.isdisjoint(categories)), "Outros")
+        buckets.setdefault(section, []).append(index)
+    sections = []
+    if len(results) > 5:
+        sections.append(dict(title="Sugestões", items=list(range(min(15, len(results))))))
+    for title in [name for name, _ in APP_SECTIONS] + ["Outros"]:
+        if title in buckets:
+            sections.append(dict(title=title, items=buckets[title]))
+    return sections
+
+
 @dataclass
 class AppEntry:
     app_id: str
@@ -27,6 +58,7 @@ class AppEntry:
     terminal: bool = False
     is_settings: bool = False
     source: str = "xdg"  # "xdg" | "flatpak" | "snap" | "reef"
+    mime_types: list[str] = field(default_factory=list)
 
     @property
     def searchable_text(self) -> str:
@@ -127,6 +159,7 @@ def _parse_desktop_file(path: Path, source: str) -> AppEntry | None:
         terminal=terminal,
         is_settings=is_settings,
         source=detected_source,
+        mime_types=[mime for mime in sec.get("MimeType", "").split(";") if mime],
     )
 
 

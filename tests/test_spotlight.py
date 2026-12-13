@@ -7,17 +7,18 @@ import plistlib
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from cutefish_spotlight.apps import _parse_desktop_file, _discover_reef_bundles
+from cutefish_spotlight.apps import AppEntry, browse_sections, _parse_desktop_file, _discover_reef_bundles
 from cutefish_spotlight.calculator import evaluate_conversion, evaluate_math
 from cutefish_spotlight.clipboard_store import ClipboardStore
 from cutefish_spotlight.config import SpotlightConfig, UsageStateStore
 from cutefish_spotlight.controller import mail_uri, preview, row
 from cutefish_spotlight.dictionary import is_direct_url, parse_define_query
-from cutefish_spotlight.engine import SpotlightEngine, fuzzy_score
+from cutefish_spotlight.engine import SpotlightEngine, contextual_filters, fuzzy_score
 from cutefish_spotlight.indexer import FileIndexStore
 from cutefish_spotlight.ipc import UnixIpcServer, parse_spotlight_uri, send_ipc_message
 
@@ -172,6 +173,50 @@ class SpotlightFlows(unittest.TestCase):
             mail_uri("ana@example.org\nBcc:x", "", "")
         self.store.assign_key("action:mail", "")
         self.assertEqual(self.store.quick_keys(), {})
+
+    def test_grouping_ranking_and_settings(self):
+        self.engine._apps = [
+            AppEntry(str(i), f"Editor {i}", "", "", "", "", f"/{i}.desktop",
+                     categories=["Office"] if i<6 else ["Settings"], is_settings=i==6)
+            for i in range(7)
+        ]
+        self.store.record_use("app:4", "Aplicativos")
+        catalog = self.engine.search("", "apps")
+        groups = browse_sections(catalog)
+        self.assertEqual(catalog[groups[0]["items"][0]].title, "Editor 4")
+        self.assertEqual(groups[1]["title"], "Produtividade")
+        self.assertEqual(sorted(i for g in groups[1:] for i in g["items"]),list(range(7)))
+        settings = self.engine.search("editor","settings")
+        self.assertEqual([r.title for r in settings], ["Editor 6"])
+        self.engine.remember_choice("editor",settings[0])
+        self.assertEqual(self.engine.search("EDITOR","apps")[0].title,"Editor 6")
+        self.assertEqual([f["key"] for f in contextual_filters(settings)],["all","settings","apps"])
+
+    def test_file_context(self):
+        for name in ("relatorio.pdf", "relatorio.png"):
+            path = self.root / name
+            path.write_bytes(b"")
+            self.engine.index_store.upsert_path(path)
+        hits = self.engine.search("relatorio", "files")
+        self.assertEqual({c["key"] for c in contextual_filters(hits)}, {"all","files","images","pdf"})
+        self.assertEqual([r.title for r in self.engine.search("relatorio","images")], ["relatorio.png"])
+        self.engine._apps = [AppEntry("a", "Agenda", "", "", "", "", ""),
+                             AppEntry("p", "Prévia", "", "", "", "", "", mime_types=["application/pdf"])]
+        self.assertEqual(self.engine.search("", "apps")[0].title,"Agenda")
+        self.engine.remember_choice("relatorio",next(r for r in hits if r.title.endswith(".pdf")))
+        self.assertEqual(self.engine.search("", "apps")[0].title,"Prévia")
+
+    def test_suggestions_follow_usage_period(self):
+        with patch("cutefish_spotlight.config.time.localtime") as clock:
+            clock.return_value.tm_hour=8
+            self.store.record_use("app:morning", "Aplicativos")
+            clock.return_value.tm_hour=19
+            self.store.record_use("app:evening", "Aplicativos")
+            night=self.store.get_frecency_scores(contextual=True)
+            self.assertGreater(night["app:evening"], night["app:morning"])
+            clock.return_value.tm_hour=8
+            day=self.store.get_frecency_scores(contextual=True)
+            self.assertGreater(day["app:morning"], day["app:evening"])
 
 
 class TestIpcAndParsing(unittest.TestCase):

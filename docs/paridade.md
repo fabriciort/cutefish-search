@@ -1,4 +1,4 @@
-# Spotlight 3.3.0 — roteiro de comparação com macOS Tahoe 26
+# Spotlight 3.4.0 — roteiro de comparação com macOS Tahoe 26
 
 **Estado: paridade parcial.** Referência: Spotlight 181.4.6, macOS 26.
 Alvo: CutefishOS, Wayland, Debian 13 amd64. Use arquivos e aplicativos equivalentes
@@ -7,14 +7,57 @@ nas duas máquinas. Registre escala, resolução e convenção de teclado (Comma
 | Fluxo para reproduzir | Resultado esperado no Cutefish | Diferença conhecida |
 |---|---|---|
 | Abrir, mover o ponteiro, arrastar, fechar e reabrir | Pílula de 640 × 56; quatro botões se destacam dentro da largura. A posição é mantida na sessão. | Revelação só sobre a superfície Wayland. Sem persistência após reiniciar o residente. |
-| Buscar e clicar numa categoria | Campo mantém o texto; resultados mudam; seleção inicial discreta. | Categorias locais fixas; o Mac também sugere fontes conforme a consulta. |
-| `Ctrl+1`, setas, Enter | Grade de cinco colunas, abre o app indicado. | Sem seções inteligentes nem apps do iPhone. |
+| Buscar e clicar numa categoria | Campo mantém o texto; filtros dependem dos resultados. | Só fontes locais; sem pesquisa interna de outros apps. |
+| `Ctrl+1`, setas, Enter | Grade de cinco colunas com sugestões locais e seções por categoria. | Taxonomia XDG; sem apps do iPhone nem o modelo proprietário da Apple. |
 | `/PDF`, Enter, digitar parte do nome | Lista restrita aos PDFs do índice. | Subconjunto de palavras-chave; sem leitura do conteúdo dos PDFs. |
 | Buscar um texto, selecionar com seta, Espaço, ↓, Esc | Prévia muda com a seleção; volta à lista sem abrir o arquivo. | Prévia interna de texto, imagens e metadados, sem plugins Quick Look. |
 | `Ctrl+R` sobre arquivo; `Ctrl+C` sem seleção de texto | Abre a pasta; copia URI e caminho. | Não força o gerenciador a destacar o arquivo. |
 | Reabrir e usar ↑ no campo vazio | Recupera consultas da sessão. | Histórico limitado à memória do residente. |
 | Atribuir `em` à ação Enviar e-mail com `Ctrl+K`; buscar `em ana@example.org` | Coleta assunto e mensagem; prepara `mailto:`. | Depende do cliente padrão; sem envio automático, contatos ou sugestões de atalhos. |
 | `Esc`, clique fora, repetir atalho durante várias buscas | Fecha e reabre sem reiniciar o processo. | Na convenção Command, o Meta lógico pode corresponder ao Alt físico. |
+
+## Movimento e classificação na versão 3.4.0
+
+No vídeo de busca da Apple (1920 × 1080, 60 fps), a mudança para Aplicativos
+ocorre em pares de quadros. Amostras de borda em x=743 e y=232, em pixels do vídeo:
+
+| Quadro | 75 | 77 | 79 | 81 | 83 | 85 | 89 | 99 |
+|---|---|---|---|---|---|---|---|---|
+| Borda inferior aproximada | 200 | 340 | 474 | 695 | 849 | 927 | 959 | 951 |
+| Borda direita do corpo aproximada | 1002 | 1100 | 1188 | 1297 | 1350 | 1370 | 1377 | 1373 |
+
+As duas trajetórias normalizadas alimentam interpolação por tempo no toolkit.
+A largura se acomoda antes da altura. O desfoque, o relevo da borda e a refração
+continuam no compositor; o cliente sobrepõe uma camada translúcida com gradiente.
+A captura oficial mostra a fusão ao entrar em Aplicativos, não estabelece a curva
+exata de separação inicial. Os tempos são aproximações do vídeo, não constantes
+extraídas da implementação privada.
+
+A ordenação local combina uso, recência, período, compatibilidade MIME e escolhas
+anteriores. O executável da Apple importa `PRSRankingItemRanker`,
+`ResultPlatterBehavior.gridBrowse` e `shouldShowTopResultAboveFilterBar`;
+isso não revela os pesos da classificação. No Cutefish, cálculo e conversão têm
+prioridade acima dos filtros. Uma nova instalação ainda não tem sinais de uso.
+
+## Validação da versão 3.4.0
+
+16 testes passaram no Debian 13 amd64. O teste de quadros verifica que o painel
+já se expande durante a fusão. Com três seções, as alturas observadas no toolkit
+foram 56, 365, 534 e 530 px a 0, 100, 240 e 360 ms. A grade usa dados de teste
+e ícones do Cutefish. O GIF inclui pausas para leitura nos estados estáveis.
+
+![Transição da barra para a grade](../dist/spotlight-3.4.0-preview.gif)
+![Filtros gerados a partir dos tipos encontrados](filtros-3.4.0.png)
+
+No compositor `--no-drm`, a navegação com ponteiro abriu a grade em 640 × 530,
+uma categoria em 640 × 302, voltou à grade e fechou. O rastreamento Wayland
+registrou `set_glass_material`, `set_glass_tint`, `set_glass_rim`, `set_glass`,
+`set_body_shape` e `set_shape`. O modo virtual não registra o serviço de captura;
+as imagens acima são do toolkit sem composição. Ainda falta comparar o material
+sobre o mesmo wallpaper e medir a latência em hardware real.
+
+Pacote: 21 arquivos conferidos, sem divergências. REA
+`ev_8fa080cb6394c7e3dab9a85fc7140636a82bde5b2b9cce54f1dfe6d6a672dc28`.
 
 ## Validação da versão 3.3.0
 

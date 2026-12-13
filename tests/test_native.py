@@ -73,7 +73,8 @@ class NativeTests(unittest.TestCase):
                 self.assertEqual(read()["text"], "fire ")
                 send(op="show", text="fire")
                 request = read()
-                send(op="results", id=request["id"], rows=[dict(title="Firefox"), dict(title="Firebird")])
+                send(op="results", id=request["id"], rows=[dict(title="Firefox"), dict(title="Firebird")],
+                     filters=[dict(key="all", title="Tudo"),dict(key="files", title="Arquivos")])
                 send(op="key", key=0xff54)
                 send(op="key", key=32, text=" ")
                 peek = read()
@@ -86,8 +87,11 @@ class NativeTests(unittest.TestCase):
                     send(op="frame", time=stamp, path=str(Path(root) / "list.png"))
                     frame = read()
                 self.assertGreater(frame["height"], 100)
-                send(op="click", x=310, y=74)
-                self.assertEqual(read()["mode"], 2)
+                send(op="click", x=380, y=74)
+                narrowed = read()
+                self.assertEqual((narrowed["filter"],narrowed["text"]), ("files","fire"))
+                send(op="key", key=0xff1b)
+                self.assertEqual(read()["filter"], "")
                 send(op="key", key=0xff1b)
                 send(op="toggle")
                 send(op="key", key=0xff52)
@@ -140,9 +144,12 @@ class NativeTests(unittest.TestCase):
                     request = read()
                     self.assertEqual(request["mode"], 1)
                     send(op="results", id=request["id"], rows=[dict(title=f"App {i}") for i in range(25)])
-                    for dt in (410000000, 600000000, 650000000, 900000000, 950000000):
+                    for dt in (410000000, 510000000, 600000000, 650000000, 900000000, 950000000):
                         send(op="frame", time=t+dt, path=str(Path(root) / "grid.png"))
                         frame = read()
+                        if dt==510000000:
+                            # Vertical growth overlaps the 167 ms filter merge.
+                            self.assertTrue(250 < frame["height"] < 380, frame)
                     self.assertEqual((frame["width"], frame["height"]), (640, 452))
                     send(op="click", x=590, y=26)
                     send(op="key", key=0xff54)
@@ -157,6 +164,26 @@ class NativeTests(unittest.TestCase):
                     send(op="toggle")
                     send(op="state")
                     self.assertFalse(read()["open"])
+                send(op="show", mode=1)
+                request=read()
+                send(op="results", id=request["id"], rows=[dict(title=f"App {i}") for i in range(13)],
+                     sections=[dict(title="Sugestões",items=[0,1,2,3,4,5]),
+                               dict(title="Produtividade",items=[6,3,10,8,2,5,12]),
+                               dict(title="Outros",items=[1,4,7,9,11,0])])
+                for dt in (0,300000000,400000000,450000000):
+                    send(op="frame", time=4000000000+dt, path=str(Path(root) / "sections.png"))
+                    frame=read()
+                self.assertEqual(frame["height"],530)
+                send(op="click", x=570, y=226)
+                send(op="key", key=0xff54)
+                send(op="key", key=0xff53)
+                send(op="key", key=32)
+                self.assertEqual(read()["index"],12)
+                send(op="key", key=0xff1b)
+                send(op="key", key=0xff1b)
+                send(op="key", key=0xff54)
+                send(op="key", key=0xff0d)
+                self.assertEqual(read()["index"],4)
             finally:
                 process.stdin.close()
                 self.assertEqual(process.wait(timeout=3), 0)

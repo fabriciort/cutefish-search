@@ -1,0 +1,85 @@
+#pragma once
+
+#include <algorithm>
+#include <string>
+#include <vector>
+#include <base/json.h>
+
+// Grid positions and result indices differ: a suggested app also belongs to
+// its category. Keep the original index for preview, launch and usage tracking.
+class AppGrid {
+    struct Group {
+        std::string title;
+        std::vector<int> items;
+    };
+    std::vector<Group> groups;
+    int expanded = -1;
+    int line = 0, column = 0, offset = 0;
+
+    int count(int row) const {
+        if (overview()) return std::min(cols, int(groups[row].items.size()));
+        return std::min(cols, int(groups[expanded].items.size()) - row*cols);
+    }
+    int lines() const {
+        return overview() ? int(groups.size()) : (int(groups[expanded].items.size())+cols-1)/cols;
+    }
+    void position(int row, int col) {
+        line = std::clamp(row, 0, lines()-1);
+        column = std::clamp(col, 0, count(line)-1);
+        offset = std::clamp(offset, std::max(0, line-page()+1), line);
+    }
+public:
+    static constexpr int cols = 5;
+    bool empty() const { return groups.empty(); }
+    bool overview() const { return expanded < 0; }
+    int page() const { return overview() ? 3 : 4; }
+    int visibleLines() const { return std::min(page(), lines()-offset); }
+    int slot() const { return (line-offset)*cols+column; }
+    int index(int slot) const {
+        int row = offset+slot/cols, col = slot%cols;
+        if (row >= lines() || col >= count(row)) return -1;
+        return overview() ? groups[row].items[col] : groups[expanded].items[row*cols+col];
+    }
+    int current() const { return index(slot()); }
+    const std::string& title(int row) const { return groups[overview() ? row+offset : expanded].title; }
+    bool more(int row) const { return overview() && groups[row+offset].items.size()>cols; }
+    void load(const cutefish::base::json::Value& sections, int total) {
+        *this = {};
+        for (const auto& section : sections.toArray()) {
+            Group group{section["title"].toString(), {}};
+            for (const auto& item : section["items"].toArray()) {
+                int id = item.toInt();
+                if (id >= 0 && id < total) group.items.push_back(id);
+            }
+            if (!group.items.empty()) groups.push_back(std::move(group));
+        }
+    }
+    void focus(int result) {
+        expanded = -1;
+        for (int i=0; i<lines(); ++i) {
+            const auto& items = groups[i].items;
+            auto it = std::find(items.begin(), items.end(), result);
+            if (it == items.end()) continue;
+            int n = int(it-items.begin());
+            if (n>=cols) expanded=i;
+            position(overview() ? i : n/cols, n%cols);
+            return;
+        }
+    }
+    void open(int row) {
+        expanded = offset+row;
+        position(0,0);
+    }
+    void back() {
+        int group = expanded;
+        expanded = -1;
+        position(group, column);
+    }
+    void pick(int slot) { position(offset+slot/cols, slot%cols); }
+    void move(int rows, int cells) {
+        int col = column+cells;
+        if (col<0 && line>0) position(line-1,cols-1);
+        else if (col>=count(line) && line+1<lines()) position(line+1,0);
+        else position(line+rows,col);
+    }
+};

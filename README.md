@@ -45,18 +45,26 @@ nesse ambiente de teste, então não está confirmado se alguma janela chega a a
 - **Aplicativos**: grade de cinco colunas. Navegue com as setas, `Page Up`/`Page Down`
   ou a roda do mouse. `Enter` abre o aplicativo selecionado. Digitar filtra em lista.
   Com a busca vazia, `Ctrl+L` ou o botão no canto direito alterna entre grade e lista.
+  A grade organiza aplicativos por categoria XDG. Use **Mostrar Tudo** ou `Ctrl+↓`
+  para expandir uma seção com mais de cinco itens; `Esc` volta à grade.
+- **Sugestões locais**: a classificação considera frequência, recência e o período de
+  uso (blocos de seis horas). O processo também considera os três últimos tipos de
+  arquivo abertos pelo Spotlight e a escolha anterior na mesma consulta. Esses dois
+  sinais ficam apenas em memória. Atalhos de ações e conteúdo copiado não são aprendidos.
 - **Completar inline**: `Tab` ou `→` aceita a sugestão em cinza claro.
 - **Resultados em uma coluna**: ↑/↓ ou roda do mouse, `Enter` abre, `Ctrl+Enter` mostra o arquivo
   na pasta, ações destrutivas pedem um segundo `Enter`.
 - **Calculadora e conversor**: `Enter` copia o resultado.
 - **Filtros**: digite `/` e escolha um tipo com `Enter`, ou use `kind:pdf contrato`,
   `tipo:imagens viagem`, `kind:folders`, `kind:audio`, `kind:movies`, `kind:text`,
-  `kind:apps` e `nome:relatório`. A barra de categorias permite trocar de fonte sem
-  apagar a consulta. Os filtros de tipo de arquivo usam o índice local.
+  `kind:apps` e `nome:relatório`. Na busca geral, os filtros abaixo do campo seguem
+  os resultados: PDF, Imagens, Ajustes, Pastas e outras fontes. Escolha **Tudo** ou
+  `Esc` para desfazer o filtro sem apagar a consulta. Os tipos de arquivo usam o índice local.
 - **Prévia**: `Ctrl+Y` no primeiro resultado ou `Espaço` depois de navegar com as
   setas. Use ↑/↓ para mudar de item e `Esc` para voltar. Imagens compatíveis,
   trechos de texto e dados do arquivo aparecem sem abrir o aplicativo externo.
-  `Ctrl+R` abre a pasta; `Ctrl+C` copia o resultado quando não há texto selecionado.
+  Segure `Ctrl` ou `Super` para ver o caminho na lista. `Ctrl+R` abre a pasta;
+  `Ctrl+C` copia o resultado quando não há texto selecionado.
 - **Consultas recentes**: ↑ no campo vazio recupera a última consulta; ↑/↓ percorrem
   até 20 consultas em memória no processo residente, exceto no modo Histórico.
 - **Teclas rápidas**: selecione uma ação e pressione `Ctrl+K`. Digite de uma a oito
@@ -69,7 +77,7 @@ nesse ambiente de teste, então não está confirmado se alguma janela chega a a
 ## Instalar
 
 ```bash
-sudo apt install ./cutefish-spotlight_3.3.0_amd64.deb
+sudo apt install ./cutefish-spotlight_3.4.0_amd64.deb
 ```
 
 O atalho **Super+Space** (ou **Alt+Space**, se o primeiro já estiver em uso) é registrado quando a

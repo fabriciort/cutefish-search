@@ -177,6 +177,13 @@ class UsageStateStore:
     def _init_db(self) -> None:
         with self._connect() as conn:
             conn.execute("CREATE TABLE IF NOT EXISTS quick_keys (action TEXT PRIMARY KEY, alias TEXT UNIQUE)")
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS app_periods (
+                    item_id TEXT NOT NULL, period INTEGER NOT NULL,
+                    uses INTEGER NOT NULL, last_used REAL NOT NULL,
+                    PRIMARY KEY (item_id, period)
+                )
+            """)
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS frecency (
@@ -218,6 +225,12 @@ class UsageStateStore:
     def record_use(self, item_id: str, category: str) -> None:
         now = time.time()
         with self._connect() as conn:
+            if item_id.startswith("app:"):
+                conn.execute("""
+                    INSERT INTO app_periods VALUES (?, ?, 1, ?)
+                    ON CONFLICT(item_id, period) DO UPDATE SET
+                        uses = min(uses + 1, 20), last_used = excluded.last_used
+                """, (item_id, time.localtime(now).tm_hour // 6, now))
             conn.execute(
                 """
                 INSERT INTO frecency(item_id, category, use_count, last_used)
@@ -229,7 +242,7 @@ class UsageStateStore:
                 (item_id, category, now),
             )
 
-    def get_frecency_scores(self) -> dict[str, float]:
+    def get_frecency_scores(self, contextual: bool = False) -> dict[str, float]:
         now = time.time()
         scores: dict[str, float] = {}
         try:
@@ -240,6 +253,13 @@ class UsageStateStore:
                     age_hours = max(0.1, (now - float(last_used)) / 3600.0)
                     recency_weight = 1.0 / (1.0 + age_hours / 48.0)
                     scores[item_id] = min(40.0, (use_count * 4.0) * (0.5 + recency_weight))
+                if contextual:
+                    period = time.localtime(now).tm_hour // 6
+                    for item_id, uses, last_used in conn.execute(
+                        "SELECT item_id, uses, last_used FROM app_periods WHERE period=?", (period,)
+                    ):
+                        age_days = max(0, now-last_used) / 86400
+                        scores[item_id] = scores.get(item_id, 0) + min(12, uses*2) / (1+age_days/14)
         except sqlite3.Error:
             pass
         return scores

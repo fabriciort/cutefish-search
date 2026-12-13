@@ -21,6 +21,7 @@
 #include <ui/test_input.h>
 #include <ui/theme.h>
 #include <ui/window.h>
+#include "app_grid.h"
 
 using namespace cutefish;
 using namespace cutefish::ui;
@@ -30,12 +31,11 @@ using Json = base::json::Value;
 namespace {
 constexpr int page = 7;
 constexpr double pill = 640, header = 56, rowHeight = 54, pitch = 66;
-constexpr int columns = 5, gridPage = columns * 4;
+constexpr int columns = AppGrid::cols, gridPage = columns * 4;
 constexpr double cellWidth = 124, cellHeight = 96;
 constexpr double center(int i) { return pill - header/2 - (3-i)*pitch; }
 constexpr std::array hints{"Busca do Spotlight", "Aplicativos", "Arquivos", "Ações", "Área de transferência"};
-constexpr std::array filters{"Tudo", "Aplicativos", "Arquivos", "Ações", "Histórico"};
-constexpr double filterHeight = 40, chipWidth = 124;
+constexpr double filterHeight = 40, sectionHeight = 156, sectionTitle = 48;
 using History = std::vector<std::string>;
 
 void send(Json::Object fields)
@@ -46,6 +46,14 @@ void send(Json::Object fields)
 class Field : public TextField {
 public:
     std::function<bool(const KeyEvent&)> handle;
+    std::function<void(bool)> showPath;
+    // XKB Control_L/R and Super_L/R, in the same namespace as KeyEvent::key.
+    static bool pathKey(uint32_t key) { return key==0xffe3 || key==0xffe4 || key==0xffeb || key==0xffec; }
+    bool keyRelease(const KeyEvent& e) override
+    {
+        if (pathKey(e.key)) showPath(false);
+        return TextField::keyRelease(e);
+    }
     bool keyPress(const KeyEvent& e) override { return handle(e) || TextField::keyPress(e); }
     void pointerPress(const PointerEvent& e) override
     {
@@ -59,8 +67,13 @@ public:
 class Panel : public View {
     Window& host;
     Field* field;
-    Label *ghost, *status, *shortcut, *layoutButton;
-    std::array<Label*, 5> chips;
+    Label *ghost, *status, *shortcut;
+    std::array<Label*, 6> chips;
+    Json::Array facets;
+    std::string facet;
+    bool answer = false, pathHeld = false;
+    AppGrid catalog;
+    std::array<Label*,3> headings, links;
     Label *previewTitle, *previewBody, *previewHelp;
     ImageView* picture;
     History& history;
@@ -70,8 +83,16 @@ class Panel : public View {
     std::string original, address, subject;
     bool submitting = false;
     bool looking = false, navigated = false;
-    bool filtered() const { return form==Form::None && !looking && !field->text().empty(); }
+    bool filtered() const { return form==Form::None && !looking && !field->text().empty() && facets.size()>1; }
+    double chipWidth() const { return std::min(124., (pill-20)/std::max<size_t>(1,facets.size())); }
+    double chipLeft() const { return (pill-chipWidth()*facets.size())/2; }
+    double chipTop() const { return header + (answer && first==0 ? rowHeight : 0); }
     double top() const { return header + (filtered() ? filterHeight : 0); }
+    double rowTop(int i) const {
+        if (grouped()) return header+sectionTitle+(i/columns)*(catalog.overview() ? sectionHeight : cellHeight);
+        if (grid()) return header+4+i/columns*cellHeight;
+        return (answer && first==0 && !i ? header : top())+4+i*rowHeight;
+    }
     Label measure;
     struct Row { ThemeIcon* icon; Label *title, *detail; };
     std::array<Row, gridPage> rows;
@@ -84,14 +105,30 @@ class Panel : public View {
     double height = header, target = header, initial = header, wheel = 0;
     Animation expand, reveal;
     Path outline;
+    View* content = nullptr;
+    double bodyWidth = pill;
+    // Keyframes measured at 1/30 s intervals in Apple's 60 fps search demo.
+    // Interpolate between samples instead of tying the motion to the refresh rate.
+    template<size_t N> static double sample(const std::array<double,N>& values, double t)
+    {
+        double pos=std::clamp(t,0.,1.)*(N-1);
+        int i=std::min(int(pos),int(N)-2);
+        double u=pos-i;
+        double a=values[i], b=values[i+1];
+        double m=i ? (b-values[i-1])*.5 : 0;
+        double n=i+2<int(N) ? (values[i+2]-a)*.5 : 0;
+        return a+(b-a)*u*u*(3-2*u)+u*(1-u)*(m*(1-u)-n*u);
+    }
     double progress = 0, startProgress = 0, endProgress = 0;
     int hovered = 0;
     bool listApps = false;
     bool browsingApps() const { return mode==1 && field->text().empty(); }
     bool grid() const { return browsingApps() && !listApps; }
+    bool grouped() const { return grid() && !catalog.empty(); }
     void toggleLayout()
     {
         listApps=!listApps;
+        if (grouped()) catalog.focus(selected);
         first=0;
         field->setGeometry({60,0,pill-152,header});
         refresh();
@@ -103,7 +140,7 @@ class Panel : public View {
         auto view = std::make_unique<T>();
         auto ptr = view.get();
         ptr->setGeometry(frame);
-        addChild(std::move(view));
+        (content ? content : this)->addChild(std::move(view));
         return ptr;
     }
 
@@ -122,12 +159,62 @@ class Panel : public View {
         return t*t*(3-2*t);
     }
 
+    // The right-hand lobes contract towards the field as its body expands.
+    // Trace both sides of the necks as one outline, avoiding overlapping
+    // translucent surfaces where the circles rejoin the main panel.
+    Path joining() const
+    {
+        Path path;
+        constexpr double r=header/2, k=.552285*r;
+        double w=bodyWidth;
+        // The circles are absorbed before the edge reaches its resting width.
+        // Do not stretch the last few pixels into a spur on the right.
+        double extent=std::min(pill-w,std::max(0.,progress-.43)*496.);
+        if (extent<8) {
+            path.addRoundedRect({0,0,w,height},r,r);
+            return path;
+        }
+        int lobes=std::clamp(int(std::round(extent/52)),1,4);
+        double step=extent/lobes;
+        double radius=std::min(24.,step*.49);
+        double neck=radius*std::clamp(1.3-progress, .22, .98);
+        double end=w+extent-step*.5;
+        path.moveTo(r,0);
+        path.lineTo(w-r,0);
+        path.cubicTo(w-r+k,0,w-7,r-neck,w,r-neck);
+        for (int i=0;i<lobes;++i) {
+            double x=w+step*i;
+            path.cubicTo(x+step*.2,r-neck,x+step*.2,r-radius,x+step*.5,r-radius);
+            if (i+1<lobes) path.cubicTo(x+step*.8,r-radius,x+step*.8,r-neck,x+step,r-neck);
+        }
+        path.cubicTo(end+radius*.552,r-radius,end+radius,r-radius*.552,end+radius,r);
+        path.cubicTo(end+radius,r+radius*.552,end+radius*.552,r+radius,end,r+radius);
+        for (int i=lobes-1;i>=0;--i) {
+            double x=w+step*i;
+            if (i>0) {
+                path.cubicTo(x+step*.2,r+radius,x+step*.2,r+neck,x,r+neck);
+                path.cubicTo(x-step*.2,r+neck,x-step*.2,r+radius,x-step*.5,r+radius);
+            } else {
+                path.cubicTo(w+step*.18,r+radius,w,r+radius,w,header);
+            }
+        }
+        path.lineTo(w,height-r);
+        path.cubicTo(w,height-r+k,w-r+k,height,w-r,height);
+        path.lineTo(r,height);
+        path.cubicTo(r-k,height,0,height-r+k,0,height-r);
+        path.lineTo(0,r);
+        path.cubicTo(0,r-k,r-k,0,r,0);
+        path.close();
+        return path;
+    }
+
     // Pinch the glass at four seams, then separate the rounded ends.
     // Painting, shadow and compositor blur all use this same contour.
     Path contour() const
     {
         Path path;
         constexpr double r = header/2, k = .552285*r;
+        if (bodyWidth<pill && height>=header+r) return joining();
         if (progress == 0) {
             path.addRoundedRect({0,0,pill,height}, r,r);
             return path;
@@ -169,12 +256,15 @@ class Panel : public View {
     void shape(double h)
     {
         height = h;
+        bodyWidth = !endProgress && progress>0 && height>=header+header/2 ? pill-4*pitch*progress : pill;
+        content->setGeometry({0,0,bodyWidth,progress>0 && bodyWidth==pill ? header : h});
+        content->setOpacity(std::clamp((h-header)/32.,0.,1.));
         host.resize({pill, h});
         outline = contour();
         host.setBodyShape(outline);
         host.setBackgroundBlur({0, 0, pill, h}, 0);
         host.setBackgroundBlurShape(outline);
-        field->setGeometry({60,0,pill-85-(progress>0 ? 4*pitch : browsingApps() ? 67 : 0),header});
+        field->setGeometry({60,0,pill-85-std::max(progress*4*pitch,browsingApps() ? 67. : 0.),header});
         requestPaint();
     }
 
@@ -183,7 +273,7 @@ class Panel : public View {
         if (endProgress == to) return;
         startProgress = progress;
         endProgress = to;
-        reveal.setDuration(to ? 245ms : 155ms);
+        reveal.setDuration(to ? 210ms : 167ms);
         reveal.start();
     }
 
@@ -193,7 +283,7 @@ class Panel : public View {
         expand.stop();
         initial = height;
         target = h;
-        if (!progress) expand.start();
+        expand.start();
     }
 
     void edit(Form step, const std::string& value = "")
@@ -233,9 +323,27 @@ class Panel : public View {
     void refresh()
     {
         const int count = results.size();
-        layoutButton->setVisible(browsingApps() && !looking && !progress);
-        layoutButton->setText(listApps ? "Grade" : "Lista");
-        for (auto* chip : chips) chip->setVisible(filtered());
+        const bool tiles = grid();
+        int capacity = grouped() ? catalog.page()*columns : tiles ? gridPage : page;
+        int stride = tiles ? columns : 1;
+        first = stride * std::clamp(first/stride, std::max(0, selected/stride - capacity/stride + 1), selected/stride);
+        for (size_t i=0; i<chips.size(); ++i) {
+            bool show = filtered() && i<facets.size();
+            chips[i]->setVisible(show);
+            if (show) {
+                chips[i]->setText(facets[i]["title"].toString());
+                chips[i]->setGeometry({chipLeft()+i*chipWidth(),chipTop()+6,chipWidth(),27});
+            }
+        }
+        for (int i=0; i<3; ++i) {
+            bool show = grouped() && !looking && i<(catalog.overview() ? catalog.visibleLines() : 1);
+            headings[i]->setVisible(show);
+            links[i]->setVisible(show && (!catalog.overview() || catalog.more(i)));
+            if (!show) continue;
+            headings[i]->setText(catalog.title(i));
+            links[i]->setText(!catalog.overview() ? "Voltar" :
+                              catalog.title(i)=="Sugestões" ? "Mostrar Mais" : "Mostrar Tudo");
+        }
         previewTitle->setVisible(looking);
         previewBody->setVisible(looking);
         previewHelp->setVisible(looking);
@@ -246,35 +354,34 @@ class Panel : public View {
             previewBody->setText("Carregando…");
             send({{"op","preview"},{"id",generation},{"index",selected}});
         }
-        const bool tiles = grid();
-        int capacity = tiles ? gridPage : page;
-        int stride = tiles ? columns : 1;
-        first = stride * std::clamp(first/stride, std::max(0, selected/stride - capacity/stride + 1), selected/stride);
         const Color ink = Color::rgb(Theme::current().darkMode ? 0xffffff : 0x18181c);
         for (int i = 0; i < gridPage; ++i) {
             auto [icon, title, detail] = rows[i];
-            int idx = first + i;
-            bool show = !looking && i < capacity && idx < count;
+            int idx = grouped() ? catalog.index(i) : first+i;
+            bool show = !looking && i < capacity && idx>=0 && idx < count;
             icon->setVisible(show);
             title->setVisible(show);
             detail->setVisible(show && !tiles);
             if (!show) continue;
-            double x = 10 + (i%columns)*cellWidth, y = top() + 4 + (tiles ? i/columns*cellHeight : i*rowHeight);
+            double x = 10 + (i%columns)*cellWidth, y = rowTop(i);
             detail->setGeometry({68,y+27,pill-100,19});
             icon->setGeometry(tiles ? RectF{x+34,y+8,56,56} : RectF{22,y+10,34,34});
             icon->setSize(tiles ? 56 : 34);
             title->setGeometry(tiles ? RectF{x+4,y+66,cellWidth-8,22} : RectF{68,y+4,pill-100,24});
             title->setFontSize(tiles ? 13 : 16);
+            title->setWeight(tiles ? 400 : 500);
             title->setTextAlignment(tiles ? Label::TextAlignment::Center : Label::TextAlignment::Left);
             const auto& r = results[idx];
             icon->setIconName(r["icon"].toString());
             if (icon->path(1).empty())
                 icon->setIconName(r["fallback"].toString("application-x-executable"));
             title->setText(r["title"].toString());
-            const Color color = idx == selected && navigated ? Color::rgb(0xffffff) : ink;
+            bool active = grouped() ? i==catalog.slot() : idx==selected;
+            const Color color = active && navigated ? Color::rgb(0xffffff) : ink;
             title->setColor(color);
             detail->setColor(color.withAlpha(idx == selected ? .85 : .65));
             auto detailText = r["detail"].toString();
+            if (pathHeld && active && r["path"].isString()) detailText=r["path"].toString();
             if (r["action"].toBool()) {
                 auto alias = r["alias"].toString();
                 detailText = (alias.empty() ? "Ctrl+K" : alias+" · Ctrl+K")+"  ·  "+detailText;
@@ -293,7 +400,10 @@ class Panel : public View {
         status->setGeometry({28,top(),pill-56,54});
         status->setText(mode == 4 && field->text().empty() ? "Abrir histórico do Cutefish ↵" : "Nenhum resultado");
         int lines = (std::min(capacity,count)+stride-1)/stride;
-        if (!pending) resizePanel(looking ? 442 : top() + (count || empty ? 12 + (tiles && count ? cellHeight : rowHeight) * std::max(1,lines) : 0));
+        double h = top() + (count || empty ? 12 + (tiles && count ? cellHeight : rowHeight) * std::max(1,lines) : 0);
+        if (grouped()) h = header+6+(catalog.overview() ? sectionHeight*catalog.visibleLines() :
+                                   sectionTitle+cellHeight*catalog.visibleLines());
+        if (!pending) resizePanel(looking ? 442 : h);
         requestPaint();
     }
 
@@ -304,18 +414,22 @@ class Panel : public View {
         confirming = false;
         looking = navigated = false;
         selected = first = 0;
+        catalog = {};
+        answer = false;
+        if (field->text().empty()) { facet.clear(); facets.clear(); }
         results.clear();
         pending = mode || !field->text().empty();
         hovered = 0;
         shortcut->setVisible(false);
         field->setPlaceholder(hints[mode]);
         morph(0);
-        if (pending) debounce.start(24ms);
+        if (pending) debounce.start(field->text().empty() ? 1ms : 24ms);
         refresh();
     }
 
     void switchMode(int next)
     {
+        facet.clear();
         mode = next == mode ? 0 : next;
         field->setFocus();
         search();
@@ -325,7 +439,7 @@ class Panel : public View {
     {
         if (!visible) return;
         auto text = field->text();
-        if (form==Form::None && mode!=4 && !text.empty() && text!="/" && recalled<0) {
+        if (form==Form::None && mode!=4 && facet!="clipboard" && !text.empty() && text!="/" && recalled<0) {
             std::erase(history,text);
             history.insert(history.begin(),text);
             if (history.size()>20) history.pop_back();
@@ -347,6 +461,14 @@ class Panel : public View {
         selected = std::clamp(index, 0, int(results.size()) - 1);
         confirming = false;
         refresh();
+    }
+
+    void moveBy(int lines, int cells=0)
+    {
+        if (grouped()) {
+            catalog.move(lines,cells);
+            select(catalog.current());
+        } else select(selected + lines*(grid() ? columns : 1)+cells);
     }
 
     void activate(bool secondary)
@@ -386,6 +508,7 @@ class Panel : public View {
     bool keyDown(const KeyEvent& e)
     {
         bool ctrl = e.modifiers & (ControlModifier | SuperModifier);
+        if (Field::pathKey(e.key)) field->showPath(true);
         if (form!=Form::None) {
             if (submitting) return true;
             if (e.key==key::Escape) { finishForm(); return true; }
@@ -411,6 +534,11 @@ class Panel : public View {
             return true;
         }
         if (ctrl && e.key=='l' && browsingApps() && !looking) { toggleLayout(); return true; }
+        if (ctrl && e.key==key::Down && grouped() && catalog.overview() && !looking) {
+            auto line=catalog.slot()/columns;
+            if (catalog.more(line)) { catalog.open(line); select(catalog.current()); }
+            return true;
+        }
         if (ctrl && e.key == 'v' && mode == 4) {
             dismiss();
             send({{"op", "history"}});
@@ -447,23 +575,25 @@ class Panel : public View {
         switch (e.key) {
         case key::Escape:
             if (looking) { looking=false; confirming=false; refresh(); }
+            else if (grouped() && !catalog.overview()) { catalog.back(); select(catalog.current()); }
+            else if (!facet.empty()) { facet.clear(); search(); }
             else dismiss();
             return true;
         case key::BackSpace:
             if (!mode || !field->text().empty()) return false;
             switchMode(0); return true;
-        case key::PageDown: select(selected + (grid() ? gridPage : page)); return true;
-        case key::PageUp: select(selected - (grid() ? gridPage : page)); return true;
-        case key::Down: select(selected + (grid() ? columns : 1)); return true;
-        case key::Up: select(selected - (grid() ? columns : 1)); return true;
+        case key::PageDown: moveBy(grouped() ? catalog.page() : grid() ? gridPage/columns : page); return true;
+        case key::PageUp: moveBy(-(grouped() ? catalog.page() : grid() ? gridPage/columns : page)); return true;
+        case key::Down: moveBy(1); return true;
+        case key::Up: moveBy(-1); return true;
         case key::Left:
             if (!grid()) return false;
-            select(selected-1); return true;
+            moveBy(0,-1); return true;
         case key::Return: case key::KeypadEnter:
             if (!e.repeat) activate(ctrl);
             return true;
         case key::Tab: case key::Right:
-            if (grid()) { select(selected+1); return true; }
+            if (grid()) { moveBy(0,1); return true; }
             if (completion.empty() || field->hasSelection() || field->cursorPosition() != field->text().size())
                 return false;
             field->setText(field->text() + completion);
@@ -491,15 +621,41 @@ class Panel : public View {
         if (mode && x<56 && y<header) { switchMode(0); return; }
         if (y < header) { field->setFocus(); host.startMove(); return; }
         if (looking) { looking=false; confirming=false; refresh(); return; }
-        if (filtered() && y<top()) {
-            if (x>=10 && x<pill-10) {
-                int next = int((x-10)/chipWidth);
-                if (next!=mode) switchMode(next);
+        if (grouped()) {
+            double dy=y-header;
+            int line = catalog.overview() ? int(dy/sectionHeight) : 0;
+            if (line>=catalog.visibleLines()) return;
+            dy-=line*sectionHeight;
+            if (dy<sectionTitle) {
+                if (x<pill-150) return;
+                if (!catalog.overview()) catalog.back();
+                else if (catalog.more(line)) catalog.open(line);
+                else return;
+                select(catalog.current());
+                return;
             }
+            dy-=sectionTitle;
+            if (x<10 || x>=pill-10 || (catalog.overview() && dy>=cellHeight)) return;
+            int slot=(line+int(dy/cellHeight))*columns+int((x-10)/cellWidth);
+            if (slot>=catalog.page()*columns || catalog.index(slot)<0) return;
+            catalog.pick(slot);
+            select(catalog.current());
+            activate(false);
             return;
         }
-        if (y<top()+4) return;
-        int i = int((y - top() - 4) / rowHeight);
+        if (filtered() && y>=chipTop() && y<chipTop()+filterHeight) {
+            if (x<chipLeft() || x>=pill-chipLeft()) return;
+            auto index = size_t((x-chipLeft())/chipWidth());
+            if (index>=facets.size()) return;
+            auto next=facets[index]["key"].toString();
+            facet=next=="all" || next==facet ? "" : next;
+            mode=0;
+            search();
+            return;
+        }
+        double base = answer && y<chipTop() ? header : top();
+        if (y<base+4) return;
+        int i = int((y - base - 4) / rowHeight);
         if (grid()) {
             if (x<10 || x>=pill-10) return;
             i = int((y-header-4)/cellHeight)*columns + int((x-10)/cellWidth);
@@ -515,7 +671,7 @@ class Panel : public View {
         if (form!=Form::None) return true;
         wheel += e.deltaY;
         if (std::abs(wheel) >= 25) {
-            select(selected + int(wheel / 25)*(grid() ? columns : 1));
+            moveBy(int(wheel / 25));
             wheel = std::fmod(wheel, 25.);
         }
         return true;
@@ -525,9 +681,13 @@ class Panel : public View {
     {
         const bool dark = Theme::current().darkMode;
         Color ink = Color::rgb(dark ? 0xffffff : 0x15171a);
-        Color glass = Color::rgb(dark ? 0x222327 : 0xfafaff).withAlpha(host.backgroundGlassAvailable() ? .32 : .88);
-        p.fillPath(outline,glass);
-        p.strokePath(outline,Color{255,255,255,96},1);
+        // The compositor already refracts, tints and lights this path, including
+        // its rim. Keep only a light wash here, with a solid fallback off Wayland.
+        bool native=host.backgroundGlassAvailable();
+        Color glass=Color::rgb(dark ? 0x202226 : 0xf9fbff);
+        p.fillPath(outline,LinearGradient::vertical({0,0,pill,height},
+            glass.withAlpha(native ? .26 : .91),glass.withAlpha(native ? .17 : .86)));
+        if (!native) p.strokePath(outline,Color{255,255,255,96},1);
         Path lens;
         lens.addEllipse({21, 17, 17, 17});
         lens.moveTo(36, 32); lens.lineTo(42, 38);
@@ -553,26 +713,47 @@ class Panel : public View {
             p.strokePath(glyph, ink.withAlpha(opacity), 1.8);
         };
         if (mode) drawIcon(mode-1,32,.75);
-        if (browsingApps() && !looking && !progress)
-            p.fillRoundedRect({pill-86,13,68,30},12,ink.withAlpha(.09));
+        if (browsingApps() && !looking && !progress) {
+            Path layout;
+            if (listApps) {
+                for (int i=0;i<3;++i) {
+                    layout.moveTo(585,21+7*i);
+                    layout.lineTo(603,21+7*i);
+                }
+            } else {
+                for (int i=0;i<4;++i)
+                    layout.addRoundedRect({585.+11*(i%2),19.+11*(i/2),7,7},1.5,1.5);
+            }
+            layout.moveTo(612,26); layout.lineTo(616,30); layout.lineTo(620,26);
+            p.strokePath(layout,ink.withAlpha(.68),1.6);
+        }
         for (int i=0; i<4; ++i) {
             if (split(i)==0) continue;
             if (hovered==i+1)
                 p.fillRoundedRect({center(i)-26,2,52,52},26,ink.withAlpha(.07));
-            drawIcon(i,center(i),split(i)*.8);
+            double fade=endProgress ? split(i) : std::clamp((progress-.81)/.19,0.,1.);
+            double x=bodyWidth<pill ? bodyWidth+(i+.5)*(pill-bodyWidth)/4 : center(i);
+            if (fade>0) drawIcon(i,x,fade*.8);
         }
+        p.save();
+        p.clipRoundedRect({0,0,bodyWidth,height},header/2);
         if (filtered()) {
-            for (int i=0; i<5; ++i)
-                p.fillRoundedRect({13+i*chipWidth,header+6,chipWidth-6,27},10,
-                                  i==mode ? Color::rgb(0x087df6).withAlpha(.26) : Color::rgb(0xffffff).withAlpha(.29));
+            for (size_t i=0; i<facets.size(); ++i)
+                p.fillRoundedRect({chipLeft()+3+i*chipWidth(),chipTop()+6,chipWidth()-6,27},10,
+                                  facets[i]["key"].toString()==facet ? Color::rgb(0x087df6).withAlpha(.26) :
+                                  Color::rgb(0xffffff).withAlpha(.29));
         } else if (height > header)
-            p.drawHorizontalLine(18, header, pill - 36, ink.withAlpha(.14));
-        if (!looking && form==Form::None && !results.empty()) {
-            int i = selected-first;
-            RectF selection = grid() ? RectF{12+i%columns*cellWidth,header+4+i/columns*cellHeight,cellWidth-4,cellHeight}
-                                     : RectF{9,top()+4+i*rowHeight,pill-18,rowHeight};
+            p.drawHorizontalLine(18, header, bodyWidth - 36, ink.withAlpha(.14));
+        if (grouped() && catalog.overview() && !looking)
+            for (int i=1; i<catalog.visibleLines(); ++i)
+                p.drawHorizontalLine(20,header+i*sectionHeight,pill-40,ink.withAlpha(.12));
+        if (!looking && form==Form::None && !results.empty() && (!grid() || navigated)) {
+            int i = grouped() ? catalog.slot() : selected-first;
+            RectF selection = grid() ? RectF{12+i%columns*cellWidth,rowTop(i),cellWidth-4,cellHeight}
+                                     : RectF{9,rowTop(i),pill-18,rowHeight};
             p.fillRoundedRect(selection,17,navigated ? Color::rgb(0x087df6) : ink.withAlpha(.10));
         }
+        p.restore();
     }
 
 public:
@@ -596,20 +777,22 @@ public:
         host.setBackgroundGlass(material);
         reveal.setEasing(Animation::Easing::Linear);
         reveal.onUpdate = [this](double t) {
-            progress = startProgress + (endProgress-startProgress)*t;
+            constexpr std::array widths{0.,.21,.47,.78,.94,1.};
+            double phase=endProgress ? t : sample(widths,t);
+            progress = startProgress + (endProgress-startProgress)*phase;
             shape(height);
             preview();
         };
-        reveal.onFinished = [this] {
-            layoutButton->setVisible(browsingApps() && !looking && !progress);
-            if (!progress && height!=target) expand.start();
+        expand.setDuration(366ms);
+        expand.setEasing(Animation::Easing::Linear);
+        expand.onUpdate = [this](double t) {
+            constexpr std::array heights{0.,.184,.36,.65,.85,.95,.992,1.008,1.008,1.004,1.002,1.};
+            double f=target>initial ? sample(heights,t) : 1-std::pow(1-std::min(1.,t*1.75),3);
+            shape(std::round(initial+f*(target-initial)));
         };
-        expand.setDuration(205ms);
-        expand.setEasing(Animation::Easing::OutCubic);
-        expand.onUpdate = [this](double t) { shape(std::round(initial + t*(target-initial))); };
         debounce.setSingleShot(true);
         debounce.onTimeout = [this] {
-            send({{"op","query"}, {"id",generation}, {"mode",mode}, {"text",field->text()}});
+            send({{"op","query"}, {"id",generation}, {"mode",mode}, {"text",field->text()}, {"filter",facet}});
         };
         field = child<Field>({60,0,pill-85,header});
         field->setFrameVisible(false);
@@ -618,6 +801,12 @@ public:
         field->setFontSize(26);
         field->setCaretWidth(2);
         field->handle = [this](auto& e) { return keyDown(e); };
+        field->showPath = [this](bool down) {
+            if (down==pathHeld) return;
+            pathHeld=down;
+            if (!looking && form==Form::None && !results.empty() && results[selected]["path"].isString())
+                refresh();
+        };
         field->onTextEdited = [this] {
             if (form==Form::None) { recalled=-1; search(); }
         };
@@ -625,13 +814,19 @@ public:
         ghost = label({},26);
         shortcut = label({pill-4*pitch-71,0,64,header},13,550);
         shortcut->setVisible(false);
+        content=child<View>({0,0,pill,header});
+        content->setClipsChildren(true);
+        content->setChildClipRadius(header/2);
         status = label({28,header,pill-56,54},16);
-        layoutButton=label({pill-86,13,68,30},14,500);
-        layoutButton->setTextAlignment(Label::TextAlignment::Center);
-        for (int i=0; i<5; ++i) {
-            chips[i]=label({10+i*chipWidth,header+6,chipWidth,27},14,500);
-            chips[i]->setTextAlignment(Label::TextAlignment::Center);
-            chips[i]->setText(filters[i]);
+        for (auto& chip : chips) {
+            chip=label({},14,500);
+            chip->setTextAlignment(Label::TextAlignment::Center);
+        }
+        for (int i=0; i<3; ++i) {
+            double y=header+sectionHeight*i;
+            headings[i]=label({20,y,440,sectionTitle},15,550);
+            links[i]=label({pill-150,y,130,sectionTitle},13);
+            links[i]->setTextAlignment(Label::TextAlignment::Right);
         }
         previewTitle=label({24,66,592,32},19,600);
         previewBody=label({24,104,592,290},15);
@@ -677,6 +872,15 @@ public:
             if (!visible || msg["id"].toInt() != generation) return;
             pending = false;
             results = msg["rows"].toArray();
+            if (msg["filters"].isArray()) {
+                facets=msg["filters"].toArray();
+                if (facets.size()>chips.size()) facets.resize(chips.size());
+            }
+            answer=msg["answer"].toBool();
+            if (browsingApps()) {
+                catalog.load(msg["sections"],results.size());
+                if (grouped()) selected=catalog.current();
+            }
             refresh();
         } else if (op == "close") {
             dismiss();
