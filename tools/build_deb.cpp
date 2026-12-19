@@ -23,7 +23,7 @@ namespace fs = std::filesystem;
 namespace {
 
 constexpr const char* kPackageName = "cutefish-spotlight";
-constexpr const char* kVersion = "3.4.0";
+constexpr const char* kVersion = "3.5.0";
 constexpr const char* kArchitecture = "amd64";
 
 struct PayloadEntry {

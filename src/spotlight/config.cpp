@@ -88,6 +88,7 @@ Json config_to_json(const SpotlightConfig& cfg)
     Json root = Json::object();
     root.insert("theme", cfg.theme);
     root.insert("surface_effect", cfg.surface_effect);
+    root.insert("visual_style", cfg.visual_style);
     root.insert("language", cfg.language);
     root.insert("indexed_dirs", list_json(cfg.indexed_dirs));
     root.insert("excluded_dirs", list_json(cfg.excluded_dirs));
@@ -133,6 +134,7 @@ void assign_field(SpotlightConfig& cfg, const std::string& key, const Json& valu
 
     if (key == "theme") set_string(cfg.theme);
     else if (key == "surface_effect") set_string(cfg.surface_effect);
+    else if (key == "visual_style") set_string(cfg.visual_style);
     else if (key == "language") set_string(cfg.language);
     else if (key == "indexed_dirs") set_list(cfg.indexed_dirs);
     else if (key == "excluded_dirs") set_list(cfg.excluded_dirs);

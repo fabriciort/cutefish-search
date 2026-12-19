@@ -29,6 +29,8 @@ fs::path state_db_file();
 struct SpotlightConfig {
     std::string theme = "auto";
     std::string surface_effect = "glass";
+    // Visual style sent to the overlay: "classic" (default) or "golden-gate".
+    std::string visual_style = "classic";
     std::string language = "auto";
     std::vector<std::string> indexed_dirs;
     std::vector<std::string> excluded_dirs;

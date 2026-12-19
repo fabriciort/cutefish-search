@@ -38,10 +38,10 @@ Requisitos: CutefishOS 1.0 ou Debian 13 em Wayland, com `cutefish-compositor`,
 `cutefish-core` e `cutefish-toolkit` instalados.
 
 ```bash
-sudo apt install ./cutefish-spotlight_3.4.0_amd64.deb
+sudo apt install ./cutefish-spotlight_3.5.0_amd64.deb
 ```
 
-Se você compilou o projeto, o pacote está em `dist/cutefish-spotlight_3.4.0_amd64.deb`.
+Se você compilou o projeto, o pacote está em `dist/cutefish-spotlight_3.5.0_amd64.deb`.
 
 O atalho **Super+Space** é registrado ao iniciar a sessão; se já estiver em uso, o aplicativo
 tenta **Alt+Space**. Para ativar sem encerrar a sessão:
@@ -239,7 +239,7 @@ ctest --test-dir build --output-on-failure
 | `build/cutefish-spotlightd` | Daemon de indexação |
 | `build/test_spotlight` | Testes de cálculo, configuração, índice, motor, filtros, atalhos e IPC |
 | `build/test_native` | Testes de clipboard, `inotify` e protocolo do overlay |
-| `dist/cutefish-spotlight_3.4.0_amd64.deb` | Pacote pronto para instalar |
+| `dist/cutefish-spotlight_3.5.0_amd64.deb` | Pacote pronto para instalar |
 
 O build e os testes não usam Python. As suítes são `test_spotlight` (89 verificações) e
 `test_native` (127 verificações); a segunda abre o overlay real em `--headless` e pode ser

@@ -1,6 +1,8 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <vector>
 #include <sys/epoll.h>
@@ -22,6 +24,8 @@
 #include <ui/theme.h>
 #include <ui/window.h>
 #include "app_grid.h"
+#include "golden_gate.h"
+#include "overlay_panel.h"
 
 using namespace cutefish;
 using namespace cutefish::ui;
@@ -64,7 +68,7 @@ public:
     }
 };
 
-class Panel : public View {
+class Panel : public OverlayPanel {
     Window& host;
     Field* field;
     Label *ghost, *status, *shortcut;
@@ -848,7 +852,7 @@ public:
         shape(header);
     }
 
-    void receive(const Json& msg)
+    void receive(const Json& msg) override
     {
         auto op = msg["op"].toString();
         if (op == "form") {
@@ -898,7 +902,7 @@ public:
         }
     }
 
-    void lostFocus() { dismiss(); }
+    void lostFocus() override { dismiss(); }
     void preview()
     {
         auto point = host.pointerPosition();
@@ -910,32 +914,224 @@ public:
         if (hovered) shortcut->setText("Ctrl "+std::to_string(hovered));
         requestPaint();
     }
-    void motion(bool moved)
+    void motion(bool moved) override
     {
         if (moved && visible && !mode && field->text().empty() && height==header && target==header)
             morph(1);
         preview();
     }
-    bool isOpen() const { return visible; }
+    bool isOpen() const override { return visible; }
 };
 } // namespace
 
+// Offscreen snapshot mode (--render-states <dir>): deterministically renders
+// empty, menu, typing, list and grid states as transparent RGBA PNGs so they
+// can be checked against docs/SPEC-golden-gate.md and compared side-by-side
+// with the reference frames.
+int renderStates(const std::string& outputDir, const std::string& style, bool glassAvailable)
+{
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    fs::create_directories(outputDir, ec);
+    Theme::setCurrent(Theme::dark());
+    if (glassAvailable)
+        TestInput::setGlassAvailable(true);
+
+    int serial = 0;
+    History history;
+    std::unique_ptr<Window> window;
+    OverlayPanel* view = nullptr;
+    auto loop = base::EventLoop::current();
+    auto release = [&] {
+        if (view && !view->isOpen()) {
+            view = nullptr;
+            window.reset();
+        }
+    };
+    auto create = [&] {
+        view = nullptr;
+        window = std::make_unique<Window>();
+        std::unique_ptr<OverlayPanel> panel;
+        if (style == "golden-gate")
+            panel = std::make_unique<GoldenGatePanel>(*window, serial, history, [&] { loop->post(release); });
+        else
+            panel = std::make_unique<Panel>(*window, serial, history, [&] { loop->post(release); });
+        view = panel.get();
+        window->setContentView(std::move(panel));
+    };
+
+    auto capture = [&](const std::string& name, int64_t timeNs) {
+        auto frame = window->grab(timeNs);
+        const std::string path = (fs::path(outputDir) / (name + ".png")).string();
+        const bool saved = frame.savePng(path);
+        Json::Object report{
+            {"state", name},
+            {"style", style},
+            {"width", frame.width()},
+            {"height", frame.height()},
+            {"path", path},
+            {"saved", saved},
+        };
+        send(std::move(report));
+        return saved;
+    };
+
+    auto makeRow = [](const std::string& title, const std::string& detail,
+                      const std::string& icon, bool isAction = false,
+                      const std::string& alias = "", const std::string& section = "") {
+        Json::Object o{
+            {"title", title},
+            {"detail", detail},
+            {"icon", icon},
+            {"fallback", isAction ? "preferences-system" : "application-x-executable"},
+        };
+        if (isAction) {
+            o.emplace_back("action", true);
+            o.emplace_back("alias", alias);
+        }
+        if (!section.empty())
+            o.emplace_back("section", section);
+        return Json::object(std::move(o));
+    };
+
+    bool ok = true;
+
+    // 1. Vazio (empty pill, glowing caret, placeholder, microphone).
+    create();
+    view->receive(Json::object({{"op", "show"}, {"mode", 0}, {"text", ""}}));
+    TestInput::setKeyboardFocus(*window, true);
+    window->grab(0);
+    ok = capture("empty", 150000000LL) && ok;
+
+    // 2. Menu (4 detached quick mode rows).
+    if (auto* gg = dynamic_cast<GoldenGatePanel*>(view)) {
+        gg->setQuickMenuVisible(true);
+        window->grab(200000000LL);
+        ok = capture("menu", 550000000LL) && ok;
+    } else {
+        TestInput::movePointer(*window, {120, 28});
+        TestInput::movePointer(*window, {160, 28});
+        window->grab(200000000LL);
+        ok = capture("menu", 550000000LL) && ok;
+    }
+
+    // 3. Digitando ("new remind" matching V1 f_0010).
+    create();
+    view->receive(Json::object({{"op", "show"}, {"mode", 3}, {"text", "new remind"}}));
+    TestInput::setKeyboardFocus(*window, true);
+    Json::Array typingRows{
+        makeRow("New Reminder", "Shortcuts", "cutefish-clock", true),
+        makeRow("New Reminder", "Reminders", "preferences-desktop-notification", true),
+    };
+    view->receive(Json::object({{"op", "results"}, {"id", serial}, {"rows", typingRows}}));
+    window->grab(600000000LL);
+    ok = capture("typing", 950000000LL) && ok;
+
+    // 4. Lista (grouped Actions list with badges + scrollbar matching V2 list).
+    create();
+    view->receive(Json::object({{"op", "show"}, {"mode", 3}, {"text", ""}}));
+    TestInput::setKeyboardFocus(*window, true);
+    Json::Array listRows{
+        makeRow("Send Message", "Messages", "preferences-desktop-notification", true, "", "Suggestions"),
+        makeRow("Start Timer", "Clock", "cutefish-clock", true, "", "Suggestions"),
+        makeRow("Create Note", "Notes", "text-editor", true, "", "Suggestions"),
+        makeRow("Send Email", "Mail", "preferences-system-network", true, "", "Suggestions"),
+        makeRow("New Event", "Calendar", "office-calendar", true, "", "Suggestions"),
+        makeRow("Open Settings", "System", "preferences-system", true, "", "System"),
+        makeRow("Empty Trash", "Files", "system-file-manager", true, "", "System"),
+        makeRow("Lock Screen", "Session", "system-lock-screen", true, "", "System"),
+        makeRow("Restart", "Session", "preferences-desktop-screensaver", true, "", "System"),
+    };
+    view->receive(Json::object({{"op", "results"}, {"id", serial}, {"rows", listRows}}));
+    window->grab(1000000000LL);
+    ok = capture("list", 1350000000LL) && ok;
+
+    // 5. Grade (7-column app grid with category strip + scrollbar matching V2 grid).
+    create();
+    view->receive(Json::object({{"op", "show"}, {"mode", 1}, {"text", ""}}));
+    TestInput::setKeyboardFocus(*window, true);
+    const std::vector<std::pair<std::string, std::string>> sampleApps = {
+        // Row 1: Utilities
+        {"Firefox", "firefox"}, {"Files", "system-file-manager"}, {"Videos", "cutefish-videoplayer"},
+        {"Music", "cutefish-music"}, {"Settings", "preferences-system"}, {"Voice Memos", "cutefish-voice-memos"},
+        {"Preview", "cutefish-preview"},
+        // Row 2: Productivity
+        {"Calculator", "cutefish-calculator"}, {"Calendar", "office-calendar"}, {"Clock", "cutefish-clock"},
+        {"Notes", "text-editor"}, {"Documents", "folder-documents"}, {"PDF Viewer", "application-pdf"},
+        {"Downloads", "folder-download"},
+        // Row 3: Creativity
+        {"Camera", "camera-photo"}, {"Photos", "folder-images"}, {"Screenshot", "cutefish-screenshot"},
+        {"Colors", "preferences-color"}, {"Display", "preferences-desktop-display"}, {"Fonts", "preferences-desktop-font"},
+        {"Chromium", "chromium"},
+        // Row 4: Other
+        {"Terminal", "utilities-terminal"}, {"Monitor", "utilities-system-monitor"}, {"Disks", "gnome-disks"},
+        {"Bluetooth", "bluetooth"}, {"Network", "preferences-system-network"}, {"Printer", "printer"},
+        {"Help", "help-browser"},
+    };
+    Json::Array gridRows;
+    for (const auto& [name, icon] : sampleApps)
+        gridRows.push_back(makeRow(name, "", icon));
+    auto makeSec = [](const std::string& title, std::initializer_list<int> ids) {
+        Json::Array items;
+        for (int id : ids)
+            items.push_back(id);
+        return Json::object({{"title", title}, {"items", items}});
+    };
+    Json::Array sections{
+        makeSec("Utilities", {0, 1, 2, 3, 4, 5, 6, 7}),
+        makeSec("Productivity", {7, 8, 9, 10, 11, 12, 13}),
+        makeSec("Creativity", {14, 15, 16, 17, 18, 19, 20}),
+        makeSec("Other", {21, 22, 23, 24, 25, 26, 27}),
+    };
+    view->receive(Json::object({{"op", "results"}, {"id", serial}, {"rows", gridRows}, {"sections", sections}}));
+    window->grab(1400000000LL);
+    ok = capture("grid", 1800000000LL) && ok;
+
+    window.reset();
+    return ok ? 0 : 1;
+}
+
+std::string normalizeStyle(std::string_view raw)
+{
+    return raw == "golden-gate" ? "golden-gate" : "classic";
+}
+
 int main(int argc, char** argv)
 {
-    bool test = argc == 2 && std::string_view(argv[1]) == "--headless";
+    bool test = false;
+    bool glassAvailable = false;
+    std::string defaultStyle = "classic";
+    std::string renderDir;
+    for (int i = 1; i < argc; ++i) {
+        const std::string_view arg(argv[i]);
+        if (arg == "--headless") {
+            test = true;
+        } else if (arg == "--glass-available") {
+            glassAvailable = true;
+        } else if (arg == "--style" && i + 1 < argc) {
+            defaultStyle = normalizeStyle(argv[++i]);
+        } else if (arg == "--render-states" && i + 1 < argc) {
+            renderDir = argv[++i];
+            test = true;
+        }
+    }
+    std::string activeStyle = defaultStyle;
+
     Application app(argc, argv, test ? Application::Platform::Headless : Application::Platform::Wayland);
     if (!test && !app.hasConnection()) return 1;
     app.setApplicationId("cutefish-spotlight");
+    if (!renderDir.empty())
+        return renderStates(renderDir, defaultStyle, glassAvailable);
     std::string buffer;
     auto loop = base::EventLoop::current();
     std::unique_ptr<Window> window;
-    Panel* view = nullptr;
+    OverlayPanel* view = nullptr;
     int serial = 0;
     History history;
     bool firstOpen = true;
     Window::setPointerMovedHandler([](Window* w, PointF from, bool wasInside) {
         auto point = w->pointerPosition();
-        if (auto panel = dynamic_cast<Panel*>(w->contentView()))
+        if (auto panel = dynamic_cast<OverlayPanel*>(w->contentView()))
             panel->motion(wasInside && w->pointerInside() && (point.x != from.x || point.y != from.y));
     });
     auto release = [&] {
@@ -946,7 +1142,11 @@ int main(int argc, char** argv)
     };
     auto open = [&] {
         window = std::make_unique<Window>();
-        auto panel = std::make_unique<Panel>(*window, serial, history, [&] { loop->post(release); });
+        std::unique_ptr<OverlayPanel> panel;
+        if (activeStyle == "golden-gate")
+            panel = std::make_unique<GoldenGatePanel>(*window, serial, history, [&] { loop->post(release); });
+        else
+            panel = std::make_unique<Panel>(*window, serial, history, [&] { loop->post(release); });
         view = panel.get();
         window->setContentView(std::move(panel));
         window->onCloseRequested = [&] { if (view) view->lostFocus(); };
@@ -971,6 +1171,8 @@ int main(int argc, char** argv)
             if (auto msg = Json::parse(buffer.substr(0, end))) {
                 auto op = (*msg)["op"].toString();
                 release();
+                if ((*msg).contains("visual_style") && (*msg)["visual_style"].isString())
+                    activeStyle = normalizeStyle((*msg)["visual_style"].toString());
                 if (op == "reset") {
                     if (view) view->lostFocus();
                     release();
@@ -978,8 +1180,12 @@ int main(int argc, char** argv)
                     open();
                     view->receive(Json::object({{"op", "show"}}));
                 } else if (!window && (op == "toggle" || op == "show")) open();
-                if (test && op == "state") {
-                    send({{"open", bool(window)}});
+                if (test && op == "theme") {
+                    Theme::setCurrent((*msg)["dark"].toBool() ? Theme::dark() : Theme::light());
+                } else if (test && op == "glass") {
+                    TestInput::setGlassAvailable((*msg)["available"].toBool());
+                } else if (test && op == "state") {
+                    send({{"open", bool(window)}, {"style", activeStyle}});
                 } else if (!window) {
                     // Late results from a dismissed search.
                 } else if (test && op == "frame") {
@@ -987,11 +1193,16 @@ int main(int argc, char** argv)
                     send({{"width",frame.width()}, {"height",frame.height()},
                           {"saved",frame.savePng((*msg)["path"].toString())}});
                 } else if (test && op == "move") {
-                    TestInput::movePointer(*window, {(*msg)["x"].toDouble(), 25});
+                    TestInput::movePointer(*window, {(*msg)["x"].toDouble(), (*msg).contains("y") ? (*msg)["y"].toDouble() : 25.0});
                 } else if (test && op == "click") {
                     TestInput::click(*window, {(*msg)["x"].toDouble(), (*msg)["y"].toDouble()});
                 } else if (test && op == "key") {
                     TestInput::typeKey(*window, (*msg)["key"].toInt(), (*msg)["mods"].toInt(), (*msg)["text"].toString());
+                } else if (test && op == "focus") {
+                    TestInput::setKeyboardFocus(*window, (*msg)["focused"].toBool());
+                } else if (test && op == "menu") {
+                    if (auto* gg = dynamic_cast<GoldenGatePanel*>(view))
+                        gg->setQuickMenuVisible((*msg)["show"].toBool());
                 } else view->receive(*msg);
             }
             buffer.erase(0, end+1);

@@ -501,7 +501,20 @@ int run_overlay()
     std::mutex lock;
     OverlayProcess overlay(overlay_path());
 
+    auto normalized_style = [](std::string_view raw) -> std::string {
+        return raw == "golden-gate" ? "golden-gate" : "classic";
+    };
+
     auto deliver = [&](const Json& message) -> Json {
+        // Attach the configured visual_style to messages that open or reset
+        // the overlay, without changing callers or the search engine.
+        const std::string op = json_string(message, "op");
+        if ((op == "show" || op == "toggle" || op == "reset") && !message.contains("visual_style")) {
+            Json enriched = message;
+            enriched.insert("visual_style", normalized_style(engine.config().visual_style));
+            overlay.send(json_dump_line(enriched));
+            return Json::object({{"ok", true}});
+        }
         overlay.send(json_dump_line(message));
         return Json::object({{"ok", true}});
     };

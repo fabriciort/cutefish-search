@@ -54,7 +54,7 @@ target_link_libraries(cutefish-spotlight PRIVATE spotlight_core)
 add_executable(cutefish-spotlightd src/spotlight/main_spotlightd.cpp)
 target_link_libraries(cutefish-spotlightd PRIVATE spotlight_core)
 
-add_executable(overlay src/overlay.cpp)
+add_executable(overlay src/overlay.cpp src/golden_gate.cpp)
 target_compile_features(overlay PRIVATE cxx_std_20)
 target_link_libraries(overlay PRIVATE Cutefish::Toolkit)
 
@@ -63,8 +63,14 @@ add_executable(build_deb tools/build_deb.cpp)
 target_compile_options(build_deb PRIVATE -Wall -Wextra -Wpedantic -Werror)
 target_link_libraries(build_deb PRIVATE LibLZMA::LibLZMA)
 
+# Side-by-side visual comparator for Golden Gate offscreen PNG renders.
+add_executable(compare_golden_gate tools/compare_golden_gate.cpp)
+target_compile_features(compare_golden_gate PRIVATE cxx_std_20)
+target_compile_options(compare_golden_gate PRIVATE -Wall -Wextra -Wpedantic -Werror)
+target_link_libraries(compare_golden_gate PRIVATE Cutefish::Toolkit)
+
 enable_testing()
-foreach(test_name spotlight native)
+foreach(test_name spotlight native golden_gate)
     add_executable(test_${test_name} tests/test_${test_name}.cpp)
     target_include_directories(test_${test_name} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
     target_compile_options(test_${test_name} PRIVATE -Wall -Wextra -Wpedantic -Werror)
@@ -72,6 +78,9 @@ foreach(test_name spotlight native)
     add_test(NAME ${test_name} COMMAND test_${test_name})
 endforeach()
 set_tests_properties(native PROPERTIES
+    ENVIRONMENT "SPOTLIGHT_OVERLAY=$<TARGET_FILE:overlay>"
+    TIMEOUT 180)
+set_tests_properties(golden_gate PROPERTIES
     ENVIRONMENT "SPOTLIGHT_OVERLAY=$<TARGET_FILE:overlay>"
     TIMEOUT 180)
 set_tests_properties(spotlight PROPERTIES TIMEOUT 180)
